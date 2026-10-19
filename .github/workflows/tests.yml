@@ -18,8 +18,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install FFmpeg (macOS)
         if: runner.os == 'macOS'
-        run: brew list ffmpeg || brew install ffmpeg
-      - run: python -m pip install -r requirements-test.txt -e .
+        run: |
+          if ! brew list --versions ffmpeg >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+      - run: python -m pip install -e ".[test]"
+      - name: Verify test dependencies and FCP7 plugin discovery
+        run: |
+          python -m pip check
+          python -c "import importlib.metadata as m; import opentimelineio as o; import httpx; print('OTIO:', m.version('opentimelineio')); print('FCP adapter:', m.version('otio-fcp-adapter')); print('Adapters:', o.adapters.available_adapter_names()); assert o.adapters.from_name('fcp_xml').has_feature('read_from_string')"
       - run: python -m pytest -v --junitxml=test-results.xml
       - name: Report test failures
         if: always()

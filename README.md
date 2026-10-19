@@ -79,7 +79,7 @@ Google Drive、MacBook、認証情報なしで検証できます。Python 3.11�
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements-test.txt -e .
+python -m pip install -e ".[test]"
 python -m pytest -v --junitxml=test-results.xml
 ```
 
@@ -271,10 +271,12 @@ XML生成前に素材の存在・ローカルパス・サイズ・更新時刻�
 
 MacでPremiere Proの「ファイル→読み込み」からXMLを選び、シーケンス寸法・カット位置・素材IN/OUT・中央クロップ・左右音声・同期をMP4と比較してください。素材がオフラインになった場合はMacのローカル素材へ再リンクします。Cloud上の構文検証だけで読み込み成功とは判断しないでください。
 
-開発用テストにはOTIOとFCP7アダプターを追加します：
+開発用テストには `.[test]` でpytest・httpx・OpenTimelineIO 0.18.1・otio-fcp-adapter 1.0.0をまとめて導入します。OTIO単体には `fcp_xml` が含まれず、`opentimelineio[adapters]` というextraもありません。FCP7アダプターは別パッケージのインストールで自動登録され、通常は環境変数やプラグインの手動登録は不要です。
+
+Mac実機で `Could not find plugin: 'fcp_xml'` が発生した場合の原因・再テスト手順は [OTIO修正手順](docs/otio-fcp7-testing.md) を参照してください。
 
 ```bash
-python -m pip install -r requirements-test.txt -e .
+python -m pip install -e ".[test]"
 python -m pytest -v --junitxml=test-results.xml
 ```
 
