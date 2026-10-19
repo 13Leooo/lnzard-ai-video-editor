@@ -1,4 +1,2 @@
--r requirements.txt
-opentimelineio==0.17.0
-otio-fcp-adapter==1.0.0
-httpx==0.28.1
+# Test versions are defined once in pyproject.toml (including runtime dependencies).
+-e .[test]
