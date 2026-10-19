@@ -1,0 +1,9 @@
+# Drive for desktopで「オフラインで使用可能」にした専用フォルダを指定。
+source_dir: ~/Library/CloudStorage/GoogleDrive-your-account/My Drive/L-Nzard/inbox
+# Google Drive/iCloudなどの同期対象外のローカルフォルダを指定。
+destination_dir: ~/LNzardLocal/originals
+state_dir: ~/LNzardLocal/state
+stable_seconds: 30
+scan_interval: 15
+ffprobe: ffprobe
+probe_timeout: 60
