@@ -1,6 +1,6 @@
 # L-Nzard AI VIDEO EDITOR
 
-DJ動画を安全に取り込むPythonアプリです。現在は **Phase 1（素材のローカル保存）・Phase 2（音楽解析）・Phase 3（縦動画の自動編集）・Phase 4（Premiere用XML）・Phase 5（SMART REUSE履歴）** を実装しています。Premiere用XMLの読み込み互換性は実機未検証です。
+DJ動画を安全に取り込むPythonアプリです。現在は **Phase 1（素材のローカル保存）・Phase 2（音楽解析）・Phase 3（縦動画の自動編集）・Phase 4（Premiere用XML）・Phase 5（SMART REUSE履歴）・Phase 6（Drive自動処理・管理UI）** を実装しています。Premiere用XMLの読み込み互換性は実機未検証です。
 
 ## 仕組み
 
@@ -365,3 +365,22 @@ lnzard-premiere --plan /path/to/edit-01.json --output /path/to/short-01.xml
 XML生成時に履歴でカットを変更することはありません。元素材のハッシュはメモリへ全体を読み込まず1MiBずつ計算しますが、大容量動画ではプラン作成・レンダリング前の読み取り時間が増えます。ハッシュ一致はバイト列の同一性であり、映像の見た目の類似検索ではありません。
 
 MacBook M1実機・実DJ素材での長期運用、強制電源断の復旧は未検証です。Premiereの読み込み未検証とPhase 4の制限も継続します。テストは利用者の実DBに触れない一時DBで実行します。検証記録は`docs/phase5-validation.md`を参照してください。Phase 6には進みません。
+
+
+## Phase 6：Drive自動処理・管理UI
+
+Google Drive for desktopのINBOXから原本をローカルへ取り込み、音楽解析→SMART REUSE編集→MP4/XML→OUTPUTへの転送を自動処理します。ブラウザのローカル管理UIでジョブ・設定・エラー・プレビューを確認できます。
+
+```bash
+python -m pip install -r requirements.txt -e .
+cp pipeline.example.yaml pipeline.yaml
+# drive_root / local_rootを実際のパスへ変更し、Driveの4フォルダを先に作成
+lnzard-pipeline --config pipeline.yaml --check
+lnzard-pipeline --config pipeline.yaml
+```
+
+Macのブラウザで`http://127.0.0.1:8765`を開きます。外部公開はしません。設定、Drive同期手順、launchdの起動・停止、障害復旧、変更ファイル一覧は [Phase 6運用手順](docs/phase6-operations.md) を参照してください。検証結果は [Phase 6検証記録](docs/phase6-validation.md) にまとめています。
+
+**OUTPUTへのローカルコピー完了とDriveのクラウド同期完了は別です。** Phase 6のSMART REUSEはMP4・XML・OUTPUTの検証後に確定します。XML失敗や転送失敗を完全成功とは扱いません。
+
+MacBook M1・実Google Drive・launchd・Premiere実機は未検証です。Phase 4のVFR/回転メタデータなどのXML制限も継続するため、あらゆるスマホ動画の自動処理を保証するものではありません。

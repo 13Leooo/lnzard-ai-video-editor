@@ -3,6 +3,7 @@ on: [push, pull_request]
 jobs:
   tests:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-14]
         python: ['3.11', '3.12']
@@ -20,6 +21,19 @@ jobs:
         run: brew list ffmpeg || brew install ffmpeg
       - run: python -m pip install -r requirements-test.txt -e .
       - run: python -m pytest -v --junitxml=test-results.xml
+      - name: Report test failures
+        if: always()
+        shell: python
+        run: |
+          import pathlib
+          import xml.etree.ElementTree as ET
+          report = pathlib.Path("test-results.xml")
+          if report.exists():
+              for case in ET.parse(report).iter("testcase"):
+                  for failure in list(case.findall("failure")) + list(case.findall("error")):
+                      message = (case.attrib.get("name", "test") + ": " + (failure.text or failure.attrib.get("message", "")))
+                      message = message[-8000:].replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
+                      print("::error::" + message)
       - uses: actions/upload-artifact@v4
         if: always()
         with:

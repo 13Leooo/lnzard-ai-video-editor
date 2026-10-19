@@ -68,12 +68,12 @@ class Ingestor:
         if not 0 < duration < float("inf"):
             raise ValueError("動画の長さが不正です")
 
-    def ingest(self, source, expected):
+    def ingest(self, source, expected, *, temporary_dir=None, retain_temporary=False):
         temporary = None
         try:
             if fingerprint(source) != expected:
                 raise ValueError("コピー前に入力ファイルが変更されました")
-            with tempfile.NamedTemporaryFile(dir=self.config.destination_dir, prefix=".ingest-", suffix=".part", delete=False) as out:
+            with tempfile.NamedTemporaryFile(dir=temporary_dir or self.config.destination_dir, prefix=".ingest-", suffix=".part", delete=False) as out:
                 temporary = Path(out.name)
                 with source.open("rb") as inp:
                     for block in iter(lambda: inp.read(1024 * 1024), b""):
@@ -113,7 +113,7 @@ class Ingestor:
             self.record(source, "error", str(exc))
             return False
         finally:
-            if temporary is not None:
+            if temporary is not None and not retain_temporary:
                 temporary.unlink(missing_ok=True)
 
     def scan(self):

@@ -1,0 +1,12 @@
+# Drive for desktopでこのフォルダを「オフラインで使用可能」にしてください。
+# INBOX / MUSIC / OUTPUT / FAILED は先に自分で作成してください。
+drive_root: ~/Library/CloudStorage/GoogleDrive-your-account/My Drive/L-Nzard_AI_Editor
+# Drive/iCloud/Dropbox等の同期対象外。原本・ジョブ・DBは自動削除しません。
+local_root: ~/LNzardLocal
+stable_seconds: 30
+scan_interval: 15
+min_free_gb: 5
+seconds: 30
+bgm: null  # MUSIC直下の例: my-track.wav。自動選曲はしません。
+reuse_mode: prefer_unused
+port: 8765  # 接続先は127.0.0.1固定。外部公開しません。
