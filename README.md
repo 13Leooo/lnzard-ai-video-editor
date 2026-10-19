@@ -1,6 +1,6 @@
 # L-Nzard AI VIDEO EDITOR
 
-DJ動画を安全に取り込むPythonアプリです。現在は **Phase 1（素材のローカル保存）・Phase 2（音楽解析）・Phase 3（縦動画の自動編集）** を実装しています。Premiere XML生成はまだ行いません。
+DJ動画を安全に取り込むPythonアプリです。現在は **Phase 1（素材のローカル保存）・Phase 2（音楽解析）・Phase 3（縦動画の自動編集）・Phase 4（Premiere用XML）** を実装しています。Premiere用XMLの読み込み互換性は実機未検証です。
 
 ## 仕組み
 
@@ -79,7 +79,7 @@ Google Drive、MacBook、認証情報なしで検証できます。Python 3.11�
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt -e .
+python -m pip install -r requirements-test.txt -e .
 python -m pytest -v --junitxml=test-results.xml
 ```
 
@@ -95,7 +95,7 @@ scripts/              launchd設定生成
 tests/               自動テスト
 ```
 
-`config.yaml`、`.env`、動画、DB、認証情報はコミットしないでください。今後の映像解析・編集計画・書き出しは、確認をいただいてから追加します。
+`config.yaml`、`.env`、動画、DB、認証情報はコミットしないでください。以降の機能追加は、確認をいただいてから進めます。
 
 ## Phase 2：音楽解析エンジン
 
@@ -190,7 +190,7 @@ lnzard-edit create /path/to/camera1.mov /path/to/camera2.mp4 \
 
 ### 編集計画と再出力
 
-`lnzard.edit.v1`形式の計画に、元ファイル、サイズ・更新時刻、映像特徴、音源と権利情報、警告を保存します。時刻単位は`timebase = 1/30`秒で、すべての映像区間は整数の開始・終了フレーム（終了は含まない）です。元動画のFPSにかかわらず、`source_in_frame / 30`秒へシークして30fpsに変換します。速度は常に1です。この形式を将来のPremiere XML生成の入力にできますが、XML自体は未実装です。
+`lnzard.edit.v1`形式の計画に、元ファイル、サイズ・更新時刻、映像特徴、音源と権利情報、警告を保存します。時刻単位は`timebase = 1/30`秒で、すべての映像区間は整数の開始・終了フレーム（終了は含まない）です。元動画のFPSにかかわらず、`source_in_frame / 30`秒へシークして30fpsに変換します。速度は常に1です。この同じ形式をPhase 4のPremiere用XML生成にも使用します。
 
 ```bash
 # 計画だけを作成（MP4はまだ作らない）
@@ -218,3 +218,64 @@ lnzard-edit render --plan /path/to/edit_plan.json --output /path/to/vertical.mp4
 OpenCVの特徴抽出は縮小フレーム、レンダリングはCPU版libx264を使います。M1のハードウェアエンコーダーは使用しません。解析スコアは見せ場を保証するものではなく、照明フラッシュが高評価になる場合があります。元動画自体の解像度や画質を改善する処理ではありません。
 
 MacBook M1実機での処理速度、実DJ素材での見栄え、Drive監視からの自動編集連携は未検証・未実装です。Cloudの検証記録は`docs/phase3-validation.md`を参照してください。
+
+## Phase 4：Premiere Pro用FCP7 XML
+
+Phase 3で保存した **同じ`edit_plan.json`** から、MP4とPremiere用XMLを個別に生成します。XML生成時に解析・素材選び・カット位置の再計算は行いません。OpenTimelineIOは独立した読み戻しテストに使用し、通常のXML出力に追加のOTIOインストールは不要です。
+
+### MacBook M1での導入と出力（実機未検証）
+
+Python 3.11以降、FFmpeg、ローカルに保存した元素材が必要です。Homebrewが導入済みの場合：
+
+```bash
+brew install python@3.11 ffmpeg
+cd /path/to/lnzard-ai-video-editor
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt -e .
+# 同じ保存済みプランから両方を出力
+lnzard-edit render --plan /path/to/edit_plan.json --output /path/to/final.mp4
+lnzard-premiere --plan /path/to/edit_plan.json --output /path/to/final.xml --name "L-Nzard 30s"
+```
+
+出力先の親フォルダは先に作成してください。既存MP4・XMLは上書きしません。原本と編集プランを変更・削除しません。音声なしのプラン（`audio: null`）では音声クリップを作りません。
+
+外部BGMを指定したい場合は、**XML出力時ではなくPhase 3のプラン作成時**に`--music /path/to/BGM.wav`またはMP3を指定してください。これによりMP4とXMLで音源が変わるのを防ぎます。詳細はPhase 3の例を参照してください。
+
+XML内の素材パスはローカル絶対パスをエンコードした`file:///...`です。日本語・空白・`&`もエスケープします。Google DriveのWeb URLは受け付けません。実運用ではMacBookの同期対象外の保存フォルダを参照してください。Cloudで生成したXMLの`/workspace`や`/tmp`はMacには存在しないため、そのままの読み込み用ではありません。素材をMacに置き、Mac上の正しいパスを持つプランから出力してください。パスを変える場合はMP4とXMLの共通プランとして一度だけ修正し、両方ともその同じプランから生成します。
+
+### 再現する内容
+
+- FCP7互換の`xmeml version="5"`（Final Cut Pro Xの`.fcpxml`とは別形式）
+- 1080×1920・30fps・NDF・開始タイムコード00:00:00:00のシーケンス
+- 映像1トラックのクリップ順、ハードカット、タイムラインIN/OUT、ソースIN/OUT
+- 30fpsの整数クリップ時計と元ファイル本来のFPSメタデータを分けて記録。秒数への往復や区間ごとの丸め加算は行いません。24fps・60fps・29.97fps（30000/1001）の素材で構造を検証しています。
+- Phase 3の連続音声を独立した音声トラックに配置。素材動画の音声は`embedded_source_audio`、プラン内の動画以外の音源は`external_bgm`として名前・ログ情報に記録します。並べ替えた映像各カットの付属音声を重ねることはありません。
+- モノラルは1トラック、ステレオは左右それぞれのソースチャンネルを参照する2トラック。外部WAV/MP3と権利情報のログ記録に対応します。
+- `Basic Motion`のScale・Center・Rotationで中央寄せと画面を埋める拡大を記録。倍率は`max(1080/素材幅, 1920/素材高) × 100%`です。シーケンス境界で左右を切り落とす想定です。
+
+クリップの30fps時計とファイルのネイティブFPSの区別はOpenTimelineIOで読み戻して検証していますが、**Premiere側のFPS解釈・実フレームの選ばれ方は未検証**です。24fps等にはそもそも1/30秒ごとの実フレームがなく、MP4の間引き・複製とNLEのサンプリングは完全一致を保証できません。ソースIN/OUTは30fpsに正規化したプランのフレーム位置であり、元動画の「24fpsで数えたフレーム番号」を直接書いたものではありません。
+
+### 対応しない内容・明示的なエラー
+
+- VFR、フレーム時刻の不連続、回転メタデータ、非正方形ピクセル、未対応の素材FPS、使用音源の1ms超の開始オフセット、3チャンネル以上の音声はXML出力を中止します。Phase 3でMP4生成できる素材すべてをXML化できるわけではありません。元動画を上書きせず、必要なら別名のCFR・回転適用済み素材やオフセットのない音源を用意し、その素材で共通プランを作り直してください。
+- FFmpegの正確なスケーラー・クロップのピクセル丸め、フレーム複製、リサンプラー、AACエンコーダー、HDR色変換をXMLで再現しません。Basic Motionは幾何学的な近似であり、見た目のピクセル一致は未検証です。
+- 音声は元ファイル参照です。MP4での48kHzリサンプルやAAC圧縮後の波形そのものを埋め込みません。元動画との手元・口元同期が保証されない点はPhase 3と同じです。
+- トランジション、速度変更、タイトル、音量マスタリング、人物追跡などを追加しません。
+
+### 安全性と検証の範囲
+
+XML生成前に素材の存在・ローカルパス・サイズ・更新時刻・FFprobeメタデータ・フレーム時刻を確認します。ファイルサイズと更新時刻の比較は内容ハッシュによる完全性保証ではありません。XMLを書き出す前に構文とプランのカット数・位置・素材参照・音声配置・中央クロップ指定を検証します。原本が見つからない、プランが不正、既存出力がある場合はエラーにし、途中XMLを公開しません。
+
+これはXML構文・編集データの整合性検証であり、AppleのDTDによる妥当性検証やAdobeによる互換認証ではありません。**Premiere Pro実機はないため、読み込み互換性は未検証です。** Premiere Pro 2024・2025・2026を含め、特定バージョンでの動作保証はしていません。FCP7インポーター、Basic Motion、ステレオトラック、スケールの解釈、環境設定やコーデックの挙動にはバージョン依存性があります。
+
+MacでPremiere Proの「ファイル→読み込み」からXMLを選び、シーケンス寸法・カット位置・素材IN/OUT・中央クロップ・左右音声・同期をMP4と比較してください。素材がオフラインになった場合はMacのローカル素材へ再リンクします。Cloud上の構文検証だけで読み込み成功とは判断しないでください。
+
+開発用テストにはOTIOとFCP7アダプターを追加します：
+
+```bash
+python -m pip install -r requirements-test.txt -e .
+python -m pytest -v --junitxml=test-results.xml
+```
+
+検証記録は`docs/phase4-validation.md`を参照してください。Phase 5には進んでいません。
