@@ -13,6 +13,7 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from .audio import analyze_audio, save_report
+from .compatibility import prepare_plan
 from .config import Config
 from .edit_plan import build_plan, validate_plan
 from .ingest import Ingestor, digest, fingerprint
@@ -286,13 +287,32 @@ class Pipeline:
                 plan = build_plan([source], analysis_path, music_source=music, seconds=job["settings"]["seconds"], allow_silent=True,
                                   rights=job["settings"].get("rights"), reuse_mode=job["settings"]["reuse_mode"], history_db=self.config.history_db)
                 save_report(plan, plan_path)
-            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            original_plan_path = plan_path
+            revision = directory / "compatibility-v1"
+            if revision.is_symlink():
+                raise ValueError("互換ジョブ保存先にリンクは使用できません")
+            revised_plan = revision / "edit_plan.json"
+            if revised_plan.exists():
+                plan = json.loads(revised_plan.read_text(encoding="utf-8"))
+                if plan.get("compatibility_parent_sha256") != digest(original_plan_path):
+                    raise ValueError("互換プラン作成後に元プランが変更されています")
+            else:
+                original_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                plan = prepare_plan(original_plan, revision / "media", ensure_space=self.ensure_space)
+                if plan != original_plan:
+                    plan["compatibility_parent_sha256"] = digest(original_plan_path)
+                    save_report(plan, revised_plan)
+            if revised_plan.exists():
+                # Preserve the old plan, MP4 and receipt. Retry uses a separate
+                # revision, including after an interrupted new render/export.
+                plan_path = revised_plan
+                mp4, xml = revision / "final.mp4", revision / "timeline.xml"
             validate_plan(plan)
             for item in plan["sources"]:
                 identify_source(item)
             stage = "editing"
             self.store.change(key, status="editing")
-            receipt_path = directory / "render-receipt.json"
+            receipt_path = mp4.parent / "render-receipt.json"
             if not mp4.exists():
                 render_plan(plan, mp4, history_db=self.config.history_db, record_history=False, work_dir=temporary)
             validate_rendered_output(plan, mp4)
@@ -329,6 +349,13 @@ class Pipeline:
         except Exception as exc:
             self.log.exception("job=%s stage=%s", key, stage)
             self.fail(key, stage, str(exc))
+
+    def artifacts(self, key):
+        folder = self.jobdir(key)
+        revised = folder / "compatibility-v1"
+        if revised.is_symlink():
+            raise ValueError("互換ジョブ保存先が不正です")
+        return revised if (revised / "edit_plan.json").is_file() else folder
 
     def storage(self):
         result = {}

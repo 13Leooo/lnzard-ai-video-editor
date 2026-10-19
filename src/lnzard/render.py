@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from .edit_plan import validate_plan
+from .compatibility import effective_source
 from .video import FPS
 from .reuse_history import identify_source, publish_with_history
 
@@ -44,8 +45,14 @@ def render_plan(plan, filename, *, history_db=None, record_history=True, work_di
     history_db = history_db if history_db is not None else plan.get("smart_reuse", {}).get("history_db")
     if history_db and Path(history_db).expanduser().resolve() in {output, *[Path(s["path"]).resolve() for s in plan["sources"]], *([Path(plan["audio"]["path"]).resolve()] if plan.get("audio") else [])}:
         raise ValueError("使用履歴DBは素材・完成MP4と別のパスにしてください")
+    protected_media = [effective_source(s) for s in plan["sources"] + ([plan["audio"]] if plan.get("audio") else [])]
+    protected_paths = {Path(s["path"]).resolve() for s in protected_media}
+    if history_db and Path(history_db).expanduser().resolve() in protected_paths:
+        raise ValueError("互換素材と使用履歴DBは別のパスにしてください")
+    if output in protected_paths:
+        raise ValueError("互換素材を完成MP4で上書きできません")
     identities = [identify_source(s) for s in plan["sources"]] if history_db else []
-    sources = {s["id"]: s for s in plan["sources"]}
+    sources = {s["id"]: resolved for s, resolved in zip(plan["sources"], protected_media)}
     workspace = nullcontext(tempfile.mkdtemp(prefix="render-", dir=work_dir)) if work_dir is not None else tempfile.TemporaryDirectory(prefix=".lnzard-render-", dir=output.parent)
     with workspace as directory:
         root = Path(directory)
@@ -79,7 +86,7 @@ def render_plan(plan, filename, *, history_db=None, record_history=True, work_di
               "-threads", "2", "-filter_threads", "1", "-frames:v", str(frames), str(joined)])
         args = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(joined)]
         if plan["audio"]:
-            music = plan["audio"]
+            music = protected_media[-1]
             offset = music["audio_offset_seconds"]
             args += ["-i", music["path"], "-filter_complex", f"[1:a:0]asetpts=PTS-STARTPTS+{offset:.9f}/TB,aresample=48000:async=1:first_pts=0,apad,atrim=end_sample={frames * 1600}[a]",
                      "-map", "0:v:0", "-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-filter_complex_threads", "1"]
@@ -91,6 +98,7 @@ def render_plan(plan, filename, *, history_db=None, record_history=True, work_di
         metadata = validate_rendered_output(plan, result)
         for source in plan["sources"] + ([plan["audio"]] if plan["audio"] else []):
             _verify_source(source)
+            effective_source(source)
         with result.open("rb") as handle:
             os.fsync(handle.fileno())
         if history_db and record_history:

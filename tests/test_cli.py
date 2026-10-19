@@ -19,8 +19,16 @@ def test_service_start_watch_copy_lock_and_shutdown(tmp_path):
         process = subprocess.Popen(command, env=environment, stdout=logs, stderr=logs)
         try:
             deadline = time.monotonic() + 10
-            while not (tmp_path / "state/ingest.sqlite3").exists():
+            database = tmp_path / "state/ingest.sqlite3"
+            while True:
                 assert process.poll() is None
+                # SQLite creates the file before schema initialization finishes.
+                # A read-only schema query avoids creating it from this test.
+                if database.exists():
+                    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
+                        ready = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='videos'").fetchone()
+                    if ready:
+                        break
                 assert time.monotonic() < deadline
                 time.sleep(0.05)
             second = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=10)
