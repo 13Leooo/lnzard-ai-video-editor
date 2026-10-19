@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 dependencies = ["watchdog==6.0.0", "PyYAML==6.0.3", "librosa==0.11.0", "soundfile==0.13.1", "numpy>=1.24,<3", "opencv-python-headless==4.11.0.86", "scenedetect==0.6.7.1"]
 
 [project.scripts]
+lnzard-history = "lnzard.history_cli:main"
 lnzard-premiere = "lnzard.premiere_cli:main"
 lnzard-edit = "lnzard.editor_cli:main"
 lnzard-analyze = "lnzard.audio_cli:main"

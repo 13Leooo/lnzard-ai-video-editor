@@ -7,6 +7,7 @@ import tempfile
 
 from .edit_plan import validate_plan
 from .video import FPS
+from .reuse_history import identify_source, publish_with_history
 
 
 def _run(args, timeout=3600):
@@ -28,7 +29,7 @@ def _verify_source(source):
         raise ValueError(f"編集計画作成後に素材が変更されています: {source['path']}")
 
 
-def render_plan(plan, filename):
+def render_plan(plan, filename, *, history_db=None):
     validate_plan(plan)
     output = Path(filename).expanduser().resolve()
     if output.suffix.lower() != ".mp4":
@@ -39,6 +40,10 @@ def render_plan(plan, filename):
         _verify_source(source)
     if plan["audio"]:
         _verify_source(plan["audio"])
+    history_db = history_db if history_db is not None else plan.get("smart_reuse", {}).get("history_db")
+    if history_db and Path(history_db).expanduser().resolve() in {output, *[Path(s["path"]).resolve() for s in plan["sources"]], *([Path(plan["audio"]["path"]).resolve()] if plan.get("audio") else [])}:
+        raise ValueError("使用履歴DBは素材・完成MP4と別のパスにしてください")
+    identities = [identify_source(s) for s in plan["sources"]] if history_db else []
     sources = {s["id"]: s for s in plan["sources"]}
     with tempfile.TemporaryDirectory(prefix=".lnzard-render-", dir=output.parent) as directory:
         root = Path(directory)
@@ -85,5 +90,8 @@ def render_plan(plan, filename):
             _verify_source(source)
         with result.open("rb") as handle:
             os.fsync(handle.fileno())
-        os.link(result, output)
+        if history_db:
+            publish_with_history(plan, identities, result, output, history_db)
+        else:
+            os.link(result, output)
     return metadata
