@@ -1,6 +1,6 @@
 # L-Nzard AI VIDEO EDITOR
 
-DJ動画を安全に取り込むPythonアプリです。現在は **Phase 1（素材のローカル保存）・Phase 2（音楽解析）・Phase 3（縦動画の自動編集）・Phase 4（Premiere用XML）** を実装しています。Premiere用XMLの読み込み互換性は実機未検証です。
+DJ動画を安全に取り込むPythonアプリです。現在は **Phase 1（素材のローカル保存）・Phase 2（音楽解析）・Phase 3（縦動画の自動編集）・Phase 4（Premiere用XML）・Phase 5（SMART REUSE履歴）** を実装しています。Premiere用XMLの読み込み互換性は実機未検証です。
 
 ## 仕組み
 
@@ -279,3 +279,89 @@ python -m pytest -v --junitxml=test-results.xml
 ```
 
 検証記録は`docs/phase4-validation.md`を参照してください。Phase 5には進んでいません。
+
+## Phase 5：SMART REUSE素材使用履歴
+
+同じ動画から繰り返し編集するとき、過去の完成MP4で使った場面をSQLiteへ記録し、次の編集で未使用区間を優先します。素材はSHA-256で識別するため、別名・別フォルダへのコピーでも同一内容なら同じ素材として扱います。同じ内容の動画を1つのプランに重複指定するとエラーにします。再エンコードなどでバイト列が変わった動画の同一映像判定は行いません。
+
+### 通常の使い方
+
+既存の仮想環境で更新し、履歴DBはMacの同期対象外のローカルフォルダに置いてください。素材・プラン・完成MP4とDBの保存先を別にします。Phase 1の取り込みDBとは別の専用DBです。
+
+```bash
+source .venv/bin/activate
+python -m pip install -r requirements.txt -e .
+# 毎回同じDBを指定するため、シェルの起動設定等にも設定しておくと便利です。
+export LNZARD_HISTORY_DB="$HOME/LNzardLocal/state/smart_reuse.sqlite3"
+
+lnzard-edit create /path/to/DJ.mov --analysis /path/to/audio-analysis.json \
+  --seconds 30 --reuse-mode prefer_unused \
+  --plan /path/to/edit-01.json --output /path/to/short-01.mp4
+# 同じ素材・同じDBで別のプランを作成すると、前回の使用区間を考慮します。
+lnzard-edit create /path/to/DJ.mov --analysis /path/to/audio-analysis.json \
+  --seconds 30 --plan /path/to/edit-02.json --output /path/to/short-02.mp4
+```
+
+DBの指定優先順は、作成時は`--history-db` → `LNZARD_HISTORY_DB` → **現在の作業フォルダの`.lnzard/reuse.sqlite3`** です。新しいプランには解決済みの絶対DBパスを記録します。作業フォルダが変わっても同じ履歴を使うため、実運用は環境変数か絶対パスでの明示指定を推奨します。`.env`を自動で読み込む機能はありません。
+
+### 編集モードとスコア
+
+| モード | 動作 |
+| --- | --- |
+| `prefer_unused`（既定） | 元の映像・ドロップ・連続シーンの評価に、履歴重複率×0.40を減点 |
+| `allow_reuse` | 履歴重複率×0.12の弱い減点で再利用を許容 |
+| `ignore_history` | 履歴による選択の減点をしない。完成したMP4の履歴は記録する |
+
+未使用を強制する仕組みではありません。低品質な未使用区間より評価の高い使用済み区間が勝つことがあります。全区間使用済みでも編集でき、従来の1プラン内での同一区間の重複禁止は維持します。使用済み区間の境界も候補に加えますが、ビートに合わせるカット尺は元の編集ロジックで決定します。
+
+区間は30fpsに正規化した整数フレームの`[IN, OUT)`（OUTを含まない）です。重複率は「候補区間のうち、過去に一度以上使用したフレーム数 ÷ 候補フレーム数」。過去の履歴が重なっていても和集合として計算し、二重計上しません。
+
+各カットの`history_overlap_ratio`は**プラン作成時点**の履歴に対する値です。`ignore_history`では履歴を参照しないためnullです。`smart_reuse`に選択モード・DBパス・減点係数を保存し、元素材には`sha256`を記録します。
+
+### 完成時だけ履歴を確定
+
+- プランだけの生成・`--plan-only`・XML出力では使用済みにしません。
+- MP4の映像・音声・フレーム数を検証した後、SQLiteトランザクション内で使用履歴を準備し、既存ファイルを上書きしないMP4公開に成功してからDBをコミットします。
+- FFmpeg失敗、SQLエラー、出力名の衝突では履歴をロールバックします。公開後にDB確定が失敗した場合は、その処理自身が新しく公開した出力だけを取り消します。原本・既存の完成動画は変更・削除しません。
+- 同じ映像編集内容の再レンダリングは重複登録しません。編集IDは素材ハッシュ・ソース区間・タイムライン位置・出力設定から決定し、出力名や素材の別名に依存しません。音源だけが異なる同じ映像編集も1つの使用履歴として数えます。履歴には最初の出力パスを記録します。
+- 既存のPhase 3/4プランも`lnzard-edit render`から出力すれば記録できます。新プランの再出力ではプランに保存したDBを使い、`render --history-db ...`で変更できます。Python APIの古いプランには自動DB指定がないため、`render_plan(plan, output, history_db=...)`と明示してください。
+
+SQLiteとファイル公開をOS全体で完全に1つの原子操作にはできません。通常の例外ではロールバックしますが、MP4公開とDBコミットの間の強制終了・電源断では、完成ファイルだけが残る可能性があります。その場合は同じ保存済みプランを**別の未使用出力名**へ再レンダリングし、履歴を確定してください。元の完成ファイルは自動削除しません。
+
+同時に複数のプランを作ると同じ履歴スナップショットを参照して同じ未使用場面を選ぶ場合があります。DBへの書き込み・重複登録はトランザクションと一意制約で保護しますが、場面の事前予約は行いません。
+
+### 一覧・重複率・確認付きリセット
+
+```bash
+lnzard-history list
+lnzard-history list --json
+# 30fps時計のソース区間について、現時点の重複率を調べる
+lnzard-history overlap /path/to/DJ.mov --in-frame 300 --out-frame 600
+# 特定DBを参照する場合、--dbはサブコマンドより前に置く
+lnzard-history --db /path/to/smart_reuse.sqlite3 list
+```
+
+一覧は編集ID・素材SHA-256・ソースとタイムラインのフレーム区間・記録時刻（UTC）・最初の出力パスを持ちます。通常表示は素材・ソース区間・時刻・出力パスを表示し、全項目は`--json`で取得できます。
+
+```bash
+# 対話環境ではRESETの入力を求める。非対話環境で確認指定がなければ中止。
+lnzard-history reset
+# 自動化では、この明示的な確認指定が必須
+lnzard-history reset --confirm RESET
+# 特定の素材だけをリセット（SHA256はlistで確認）
+lnzard-history reset --sha256 <64桁のSHA256> --confirm RESET
+```
+
+リセットは履歴だけを消し、素材・MP4・編集プラン・XMLは削除しません。リセット後はその場面を未使用として再び選べます。履歴DBの紛失・別DBへの切り替えでも過去の選択を参照できなくなるため、バックアップを推奨します。使用中のDBをコピーする場合はSQLiteのバックアップ機能を使い、WALファイルを無視して単体コピーしないでください。
+
+### MP4とXML・性能・未検証項目
+
+```bash
+# すでに保存した同じプランを両方へ使用（再計画しない）
+lnzard-edit render --plan /path/to/edit-01.json --output /path/to/short-copy.mp4
+lnzard-premiere --plan /path/to/edit-01.json --output /path/to/short-01.xml
+```
+
+XML生成時に履歴でカットを変更することはありません。元素材のハッシュはメモリへ全体を読み込まず1MiBずつ計算しますが、大容量動画ではプラン作成・レンダリング前の読み取り時間が増えます。ハッシュ一致はバイト列の同一性であり、映像の見た目の類似検索ではありません。
+
+MacBook M1実機・実DJ素材での長期運用、強制電源断の復旧は未検証です。Premiereの読み込み未検証とPhase 4の制限も継続します。テストは利用者の実DBに触れない一時DBで実行します。検証記録は`docs/phase5-validation.md`を参照してください。Phase 6には進みません。

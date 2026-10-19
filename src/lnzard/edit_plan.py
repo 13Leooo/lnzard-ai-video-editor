@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 from .video import FPS, analyze_video, probe_media
+from .reuse_history import MODES as REUSE_MODES, default_history_path, history_snapshot, identify_source, overlap_ratio
 
 MODES = (15, 30, 45, 60, 75, 90)
 
@@ -43,7 +44,10 @@ def load_music_analysis(filename, music):
         return empty, [f"音楽解析読込失敗。定間隔カットへフォールバック: {exc}"]
 
 
-def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, allow_silent=False, rights=None):
+def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, allow_silent=False, rights=None, reuse_mode="prefer_unused", history_db=None):
+    if reuse_mode not in REUSE_MODES:
+        raise ValueError("未対応のSMART REUSEモードです")
+    history_db = Path(history_db).expanduser().resolve() if history_db is not None else default_history_path()
     if seconds not in MODES:
         raise ValueError(f"編集時間は{MODES}から選んでください")
     if not sources:
@@ -53,6 +57,11 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
         raise ValueError("同じ動画素材を重複指定できません")
     if any(not m["video"] or m["frames"] <= 0 for m in media):
         raise ValueError("すべての素材に有効な映像が必要です")
+    for item in media:
+        item["sha256"] = identify_source(item)["sha256"]
+    if len({m["sha256"] for m in media}) != len(media):
+        raise ValueError("別名でも同じ内容の動画は重複指定できません")
+    past = history_snapshot(history_db) if reuse_mode != "ignore_history" else {}
     total = seconds * FPS
     if sum(m["frames"] for m in media) < total:
         raise ValueError("素材不足です。指定時間以上の映像を用意してください（自動ループはしません）")
@@ -105,7 +114,14 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
                 if hi - lo < length:
                     continue
                 neutral = {"frame": lo, "score": 0, "motion": 0, "lighting_change": 0}
-                for sample in [neutral, *visual["samples"]]:
+                history_anchors = []
+                if reuse_mode != "ignore_history":
+                    for used_in, used_out in past.get(media[i]["sha256"], []):
+                        for anchor in (used_out, used_in - length):
+                            if lo <= anchor <= hi - length:
+                                nearest = min(visual["samples"], key=lambda sample: abs(sample["frame"] - anchor))
+                                history_anchors.append({**(nearest if abs(nearest["frame"] - anchor) <= FPS else neutral), "frame": anchor})
+                for sample in [neutral, *visual["samples"], *history_anchors]:
                     if not lo <= sample["frame"] < hi:
                         continue
                     # Place the strongest visual event near the clip start (the opening hook).
@@ -116,6 +132,7 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
                         score += 2 * sample["motion"] + 2 * sample["lighting_change"]
                     if i == previous_source and scene == previous_scene:
                         score -= .25
+                    score -= REUSE_MODES[reuse_mode] * overlap_ratio(start, start + length, past.get(media[i]["sha256"], []))
                     candidates.append((score, -i, -start, i, j, start, scene))
         if not candidates:
             raise ValueError("利用可能な素材区間が不足しています")
@@ -129,12 +146,13 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
                          "source_id": f"video-{i}", "source_in_frame": start,
                          "source_out_frame": start + length, "speed": 1,
                          "reason": "opening_highlight" if not cursor else "drop" if drop else "buildup" if buildup else "beat_cut" if end in beats else "fallback_cut",
+                         "history_overlap_ratio": round(overlap_ratio(start, start + length, past.get(media[i]["sha256"], [])), 6) if reuse_mode != "ignore_history" else None,
                          "source_scene_index": scene, "beat_aligned_out": end in beats})
         cursor, previous_source, previous_scene = end, i, scene
     unsynced = sum(not s["beat_aligned_out"] for s in segments[:-1])
     if unsynced:
         warnings.append(f"ビート不足または残素材区間が短いため、{unsynced}か所の内部カットはビート非同期です")
-    plan = {"schema_version": "lnzard.edit.v1", "timebase": {"numerator": 1, "denominator": FPS},
+    plan = {"smart_reuse": {"mode": reuse_mode, "history_db": str(history_db), "penalty_strength": REUSE_MODES[reuse_mode]}, "schema_version": "lnzard.edit.v1", "timebase": {"numerator": 1, "denominator": FPS},
             "output": {"width": 1080, "height": 1920, "fps": FPS, "codec": "h264", "duration_frames": total, "crop": "center_fill"},
             "sources": [{"id": f"video-{i}", **m, "visual": visuals[i]} for i, m in enumerate(media)],
             "audio": None if music is None else {**music, "timeline_in_frame": 0, "duration_frames": total, "source_in_frame": 0, "mode": "continuous_music", "rights": rights or {"owner": None, "license": None, "permission_note": None}},
