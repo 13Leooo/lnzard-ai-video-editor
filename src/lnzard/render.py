@@ -1,0 +1,89 @@
+"""Render only from a validated frame plan. Source media is read-only."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from .edit_plan import validate_plan
+from .video import FPS
+
+
+def _run(args, timeout=3600):
+    with tempfile.TemporaryFile() as errors:
+        result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=errors, timeout=timeout)
+        if result.returncode:
+            errors.seek(0)
+            raise ValueError(errors.read(8192).decode(errors="replace") or "FFmpeg処理失敗")
+
+
+def inspect_output(path):
+    run = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_streams", "-show_format", "-of", "json", str(path)], capture_output=True, text=True, check=True, timeout=3600)
+    return json.loads(run.stdout)
+
+
+def _verify_source(source):
+    info = Path(source["path"]).stat()
+    if info.st_size != source["size_bytes"] or info.st_mtime_ns != source["mtime_ns"]:
+        raise ValueError(f"編集計画作成後に素材が変更されています: {source['path']}")
+
+
+def render_plan(plan, filename):
+    validate_plan(plan)
+    output = Path(filename).expanduser().resolve()
+    if output.suffix.lower() != ".mp4":
+        raise ValueError("出力拡張子は.mp4にしてください")
+    if output.exists():
+        raise FileExistsError(f"既存ファイルは上書きしません: {output}")
+    for source in plan["sources"]:
+        _verify_source(source)
+    if plan["audio"]:
+        _verify_source(plan["audio"])
+    sources = {s["id"]: s for s in plan["sources"]}
+    with tempfile.TemporaryDirectory(prefix=".lnzard-render-", dir=output.parent) as directory:
+        root = Path(directory)
+        files = []
+        for i, cut in enumerate(plan["segments"]):
+            clip = root / f"clip-{i:05d}.mp4"
+            frames = cut["timeline_out_frame"] - cut["timeline_in_frame"]
+            start = cut["source_in_frame"] / FPS
+            _run(["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{start:.9f}", "-i", sources[cut["source_id"]]["path"],
+                  "-map", "0:v:0", "-vf", "setpts=PTS-STARTPTS,fps=30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
+                  "-frames:v", str(frames), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                  "-threads", "2", "-filter_threads", "1", str(clip)])
+            # Refuse a short decode rather than silently shortening the timeline.
+            metadata = inspect_output(clip)
+            stream = next(s for s in metadata["streams"] if s["codec_type"] == "video")
+            if int(stream["nb_read_frames"]) != frames:
+                raise ValueError("素材のデコード結果が予定フレーム数より短いため中止しました")
+            files.append(clip)
+        manifest = root / "concat.txt"
+        manifest.write_text("".join(f"file '{p.name}'\n" for p in files), encoding="utf-8")
+        result = root / "result.mp4"
+        frames = plan["output"]["duration_frames"]
+        args = ["ffmpeg", "-nostdin", "-v", "error", "-f", "concat", "-safe", "1", "-i", str(manifest)]
+        if plan["audio"]:
+            music = plan["audio"]
+            offset = music["audio_offset_seconds"]
+            args += ["-i", music["path"], "-filter_complex", f"[1:a:0]asetpts=PTS-STARTPTS+{offset:.9f}/TB,aresample=48000:async=1:first_pts=0,apad,atrim=end_sample={frames * 1600}[a]",
+                     "-map", "0:v:0", "-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-filter_complex_threads", "1"]
+        else:
+            args += ["-map", "0:v:0", "-an"]
+        # Duration, not -frames:v: a frame limit can terminate muxing before audio drains.
+        args += ["-c:v", "copy", "-t", f"{frames / FPS:.9f}", "-movflags", "+faststart", str(result)]
+        _run(args)
+        metadata = inspect_output(result)
+        video = next(s for s in metadata["streams"] if s["codec_type"] == "video")
+        if (video["width"], video["height"], video["codec_name"], video["avg_frame_rate"], int(video["nb_read_frames"])) != (1080, 1920, "h264", "30/1", frames):
+            raise ValueError("出力映像の形式・フレーム数が編集計画と一致しません")
+        audio = next((s for s in metadata["streams"] if s["codec_type"] == "audio"), None)
+        if bool(audio) != bool(plan["audio"]):
+            raise ValueError("出力の音声有無が編集計画と一致しません")
+        if audio and abs(float(audio["duration"]) - frames / FPS) > .05:
+            raise ValueError("出力音声の長さが編集計画と一致しません")
+        for source in plan["sources"] + ([plan["audio"]] if plan["audio"] else []):
+            _verify_source(source)
+        with result.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.link(result, output)
+    return metadata

@@ -227,3 +227,6 @@ config.yaml
 *.MOV
 *.sqlite3*
 test-results.xml
+
+# Phase 3 rendered media (do not accidentally commit outputs)
+edit_plan.json

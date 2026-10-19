@@ -1,4 +1,4 @@
-name: Phase 1 tests
+name: Tests
 on: [push, pull_request]
 jobs:
   tests:
