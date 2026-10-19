@@ -18,6 +18,7 @@ test = [
 ]
 
 [project.scripts]
+lnzard-prepare = "lnzard.compatibility_cli:main"
 lnzard-pipeline = "lnzard.pipeline_cli:main"
 lnzard-history = "lnzard.history_cli:main"
 lnzard-premiere = "lnzard.premiere_cli:main"

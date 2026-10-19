@@ -221,6 +221,8 @@ MacBook M1実機での処理速度、実DJ素材での見栄え、Drive監視か
 
 ## Phase 4：Premiere Pro用FCP7 XML
 
+非標準FPS・VFRでXML生成に失敗する場合は [互換メディアと安全な再試行](docs/vfr-premiere-compatibility.md) を参照してください。Phase 6では必要な素材を30fpsへ実変換し、MP4/XML共通の互換プランを使います。原本は保持します。
+
 Phase 3で保存した **同じ`edit_plan.json`** から、MP4とPremiere用XMLを個別に生成します。XML生成時に解析・素材選び・カット位置の再計算は行いません。OpenTimelineIOは独立した読み戻しテストに使用し、通常のXML出力に追加のOTIOインストールは不要です。
 
 ### MacBook M1での導入と出力（実機未検証）

@@ -89,7 +89,7 @@ def create_app(config, *, start_worker=True):
     def detail(key: str):
         job = engine.store.get(key)
         warnings = []
-        plan = engine.jobdir(key) / "edit_plan.json"
+        plan = engine.artifacts(key) / "edit_plan.json"
         if plan.exists():
             warnings = json.loads(plan.read_text(encoding="utf-8")).get("warnings", [])
         return {"job": job, "events": engine.store.events(key), "warnings": warnings}
@@ -97,7 +97,7 @@ def create_app(config, *, start_worker=True):
     @app.get("/api/jobs/{key}/preview")
     def preview(key: str):
         engine.store.get(key)
-        folder = engine.jobdir(key)
+        folder = engine.artifacts(key)
         video = folder / "final.mp4"
         if video.is_symlink() or video.resolve().parent != folder.resolve() or not video.is_file():
             raise HTTPException(404, "プレビューできるMP4はまだありません")

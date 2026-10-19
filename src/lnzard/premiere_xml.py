@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
+from .compatibility import effective_source
 from .edit_plan import validate_plan
 from .render import _verify_source
 
@@ -169,7 +170,7 @@ def build_xml(plan, name="L-Nzard DJ Edit"):
     for source in sources + ([plan["audio"]] if plan.get("audio") else []):
         key = str(Path(source["path"]).resolve()) if "://" not in source["path"] else source["path"]
         if key not in info:
-            info[key] = _inspect(source)
+            info[key] = _inspect(effective_source(source))
         else:
             _verify_source(source)
     refs = {path: f"file-{i}" for i, path in enumerate(info)}
@@ -235,6 +236,7 @@ def build_xml(plan, name="L-Nzard DJ Edit"):
     validate_xml(document, plan)
     for source in sources + ([plan["audio"]] if plan.get("audio") else []):
         _verify_source(source)
+        effective_source(source)
     return document
 
 
@@ -275,11 +277,13 @@ def validate_xml(document, plan):
     clips = sequence.findall("media/video/track/clipitem")
     if len(clips) != len(plan["segments"]):
         raise ValueError("XMLの映像カット数が一致しません")
-    sources = {s["id"]: s for s in plan["sources"]}
+    # Resolve/hash each media once, not once per cut in a long DJ timeline.
+    sources = {s["id"]: effective_source(s) for s in plan["sources"]}
     for clip, cut in zip(clips, plan["segments"]):
         check_clip(clip, tuple(cut[k] for k in ("timeline_in_frame", "timeline_out_frame", "source_in_frame", "source_out_frame")), sources[cut["source_id"]]["path"])
         effect = clip.find("filter/effect")
-        width, height = sources[cut["source_id"]]["width"], sources[cut["source_id"]]["height"]
+        item = sources[cut["source_id"]]
+        width, height = item["width"], item["height"]
         expected_scale = max(Fraction(1080, width), Fraction(1920, height)) * 100
         scale = float(text(effect, "parameter[parameterid='scale']/value"))
         if text(effect, "effectid") != "basic" or not math.isfinite(scale) or abs(scale - float(expected_scale)) > 1e-6:
@@ -294,11 +298,12 @@ def validate_xml(document, plan):
         expected_channels = int(text(audio_file, "media/audio/channelcount"))
         if expected_channels not in (1, 2) or len(audio_clips) != expected_channels:
             raise ValueError("XMLの音声チャンネル数とトラック数が一致しません")
+    resolved_audio = effective_source(plan["audio"]) if audio_clips else None
     for channel, clip in enumerate(audio_clips, 1):
         if text(clip, "sourcetrack/mediatype") != "audio" or text(clip, "sourcetrack/trackindex") != str(channel):
             raise ValueError("XMLの音声チャンネル参照が不正です")
         audio = plan["audio"]
-        check_clip(clip, (0, audio["duration_frames"], 0, audio["duration_frames"]), audio["path"])
+        check_clip(clip, (0, audio["duration_frames"], 0, audio["duration_frames"]), resolved_audio["path"])
     return root
 
 
