@@ -68,12 +68,15 @@ def render_plan(plan, filename, *, history_db=None, record_history=True, work_di
         manifest.write_text("".join(f"file '{p.name}'\n" for p in files), encoding="utf-8")
         result = root / "result.mp4"
         frames = plan["output"]["duration_frames"]
-        # Bound the video stream by packet/frame count before adding audio.
-        # FFmpeg versions differ in -t handling with B-frame timestamps; a
-        # final -frames:v limit can instead truncate the audio while muxing.
+        # Normalize concat timestamps to the integer 30fps frame grid. Segment
+        # container durations are rounded differently across FFmpeg versions;
+        # stream-copy alone can retain tiny gaps and a non-30 average rate.
+        # Bound video before muxing so the audio can drain completely.
         joined = root / "joined.mp4"
         _run(["ffmpeg", "-nostdin", "-v", "error", "-f", "concat", "-safe", "1", "-i", str(manifest),
-              "-map", "0:v:0", "-an", "-c:v", "copy", "-frames:v", str(frames), str(joined)])
+              "-map", "0:v:0", "-an", "-vf", "setpts=N/(30*TB)", "-r", "30", "-fps_mode", "cfr",
+              "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+              "-threads", "2", "-filter_threads", "1", "-frames:v", str(frames), str(joined)])
         args = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(joined)]
         if plan["audio"]:
             music = plan["audio"]
