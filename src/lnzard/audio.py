@@ -1,5 +1,6 @@
 """Bounded-window music estimates, never ground-truth musical annotations."""
 from dataclasses import asdict, dataclass
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -37,7 +38,7 @@ def _command(args, timeout):
         return result.stdout
 
 
-def analyze_audio(filename, options=None, *, ffmpeg="ffmpeg", ffprobe="ffprobe", temp_dir=None):
+def analyze_audio(filename, options=None, *, ffmpeg="ffmpeg", ffprobe="ffprobe", temp_dir=None, work_dir=None):
     options = options or AudioOptions()
     options.validate()
     source = Path(filename).expanduser().resolve()
@@ -67,7 +68,8 @@ def analyze_audio(filename, options=None, *, ffmpeg="ffmpeg", ffprobe="ffprobe",
         if not math.isfinite(offset):
             raise ValueError("音声の開始時刻が不正です")
         report["analysis"]["audio_offset_seconds"] = offset
-        with tempfile.TemporaryDirectory(prefix="lnzard-audio-", dir=temp_dir) as directory:
+        workspace = nullcontext(tempfile.mkdtemp(prefix="audio-", dir=work_dir)) if work_dir is not None else tempfile.TemporaryDirectory(prefix="lnzard-audio-", dir=temp_dir)
+        with workspace as directory:
             wav = Path(directory) / "audio.wav"
             _command([ffmpeg, "-nostdin", "-v", "error", "-i", str(source), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(options.sample_rate), "-c:a", "pcm_s16le", "-rf64", "auto", str(wav)], options.timeout_seconds)
             _analyze_wav(wav, options, offset, report)

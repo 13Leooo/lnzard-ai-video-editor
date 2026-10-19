@@ -207,3 +207,29 @@ def reset_history(path, *, confirmation, sha256=None):
         raise
     finally:
         db.close()
+
+
+def record_completed_usage(plan, output, db_path):
+    """Pipeline finalization after MP4, XML and output bundle have been verified.
+
+    Idempotent across a crash after this commit but before the job-status commit.
+    Does not publish, replace or delete the completed output.
+    """
+    from .render import validate_rendered_output
+    from .edit_plan import validate_plan
+    validate_plan(plan)
+    output = Path(output).resolve(strict=True)
+    identities = [identify_source(source) for source in plan["sources"]]
+    if Path(db_path).expanduser().resolve() in {output, *[Path(i["source"]["path"]).resolve() for i in identities]}:
+        raise ValueError("使用履歴DBは素材・完成MP4と別のパスにしてください")
+    validate_rendered_output(plan, output)
+    db = _write(db_path)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        _insert_usage(db, plan, identities, output)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()

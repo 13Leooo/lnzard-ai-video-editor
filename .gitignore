@@ -233,3 +233,6 @@ edit_plan.json
 
 # SMART REUSE local state
 .lnzard/
+
+# Phase 6 local configuration
+pipeline.yaml
