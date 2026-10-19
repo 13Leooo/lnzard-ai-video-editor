@@ -68,7 +68,13 @@ def render_plan(plan, filename, *, history_db=None, record_history=True, work_di
         manifest.write_text("".join(f"file '{p.name}'\n" for p in files), encoding="utf-8")
         result = root / "result.mp4"
         frames = plan["output"]["duration_frames"]
-        args = ["ffmpeg", "-nostdin", "-v", "error", "-f", "concat", "-safe", "1", "-i", str(manifest)]
+        # Bound the video stream by packet/frame count before adding audio.
+        # FFmpeg versions differ in -t handling with B-frame timestamps; a
+        # final -frames:v limit can instead truncate the audio while muxing.
+        joined = root / "joined.mp4"
+        _run(["ffmpeg", "-nostdin", "-v", "error", "-f", "concat", "-safe", "1", "-i", str(manifest),
+              "-map", "0:v:0", "-an", "-c:v", "copy", "-frames:v", str(frames), str(joined)])
+        args = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(joined)]
         if plan["audio"]:
             music = plan["audio"]
             offset = music["audio_offset_seconds"]
@@ -76,8 +82,8 @@ def render_plan(plan, filename, *, history_db=None, record_history=True, work_di
                      "-map", "0:v:0", "-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-filter_complex_threads", "1"]
         else:
             args += ["-map", "0:v:0", "-an"]
-        # Duration, not -frames:v: a frame limit can terminate muxing before audio drains.
-        args += ["-c:v", "copy", "-t", f"{frames / FPS:.9f}", "-movflags", "+faststart", str(result)]
+        # Both inputs are already finite and exact: drain all audio and video.
+        args += ["-c:v", "copy", "-movflags", "+faststart", str(result)]
         _run(args)
         metadata = validate_rendered_output(plan, result)
         for source in plan["sources"] + ([plan["audio"]] if plan["audio"] else []):
@@ -97,7 +103,8 @@ def validate_rendered_output(plan, filename):
     metadata = inspect_output(filename)
     video = next(s for s in metadata["streams"] if s["codec_type"] == "video")
     if (video["width"], video["height"], video["codec_name"], video["avg_frame_rate"], int(video["nb_read_frames"])) != (1080, 1920, "h264", "30/1", frames):
-        raise ValueError("出力映像の形式・フレーム数が編集計画と一致しません")
+        actual = {key: video.get(key) for key in ("width", "height", "codec_name", "avg_frame_rate", "nb_read_frames")}
+        raise ValueError(f"出力映像の形式・フレーム数が編集計画と一致しません: expected_frames={frames}, actual={actual}")
     audio = next((s for s in metadata["streams"] if s["codec_type"] == "audio"), None)
     if bool(audio) != bool(plan["audio"]):
         raise ValueError("出力の音声有無が編集計画と一致しません")
