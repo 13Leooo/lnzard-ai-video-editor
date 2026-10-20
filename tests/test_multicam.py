@@ -41,7 +41,7 @@ def clips(tmp_path_factory):
         sf.write(audio, noise[offset * sr:(offset + duration) * sr] * (1 - i * .15), sr)
         path = root / f'camera{i}.mp4'
         ff('-f', 'lavfi', '-i', f'color=c={"red" if i == 0 else "blue" if i == 1 else "green"}:s=64x36:r=30:d={duration}',
-           '-i', audio, '-c:v', 'mpeg4', '-c:a', 'aac', '-threads', '2', path)
+           '-i', audio, '-vf', f"drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='between(t,{12 - offset},{12.1 - offset})'", '-c:v', 'mpeg4', '-c:a', 'aac', '-threads', '2', path)
         result.append(path)
     silent = root / 'silent.mp4'
     ff('-i', result[2], '-c:v', 'copy', '-an', silent)
@@ -141,6 +141,13 @@ def test_real_multicam_mp4_xml_audio_and_vfr(clips, tmp_path):
     for start in [0, 3, 6, 9, 12]:
         a, b = actual[start * 8000:(start + 2) * 8000], expected[start * 8000:(start + 2) * 8000]
         assert np.corrcoef(a, b)[0, 1] > .9
+    brightness = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(output), '-map', '0:v:0', '-vf', 'scale=1:1,format=gray', '-f', 'rawvideo', '-'], capture_output=True, check=True).stdout
+    # The same global event at 12s appears at output 8s regardless of the
+    # camera active at the cut; its master pulse must remain there as well.
+    assert abs(np.argmax(np.frombuffer(brightness, dtype=np.uint8)) / 30 - 8) <= 1 / 30
+    pulse_rms = np.sqrt(np.mean(actual[8 * 8000:8 * 8000 + 800] ** 2))
+    background_rms = np.sqrt(np.mean(actual[:8000] ** 2))
+    assert pulse_rms > 1.8 * background_rms
     assert [digest(p) for p in clips[0]] == before
 
 
