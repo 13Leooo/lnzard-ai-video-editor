@@ -3,6 +3,7 @@ PyYAML==6.0.3
 librosa==0.11.0
 soundfile==0.13.1
 numpy>=1.24,<3
+scipy>=1.10,<2
 opencv-python-headless==4.11.0.86
 scenedetect==0.6.7.1
 fastapi==0.115.12
