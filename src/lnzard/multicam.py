@@ -61,7 +61,11 @@ def _estimate(reference, other):
         local_lags = correlation_lags(len(aa), len(bb))
         values = correlate(aa, bb, method='fft')
         values[np.abs(local_lags) > SR // 10] = -np.inf
-        residuals.append(int(local_lags[np.argmax(values)]) / SR)
+        peak = int(np.argmax(values))
+        norm = float(np.linalg.norm(aa.astype(np.float64)) * np.linalg.norm(bb.astype(np.float64)))
+        if norm < 1e-12 or not math.isfinite(float(values[peak])) or float(values[peak]) / norm < .3:
+            raise ValueError('前後の音声区間で同期を確認できません。手動オフセットを指定してください')
+        residuals.append(int(local_lags[peak]) / SR)
     if abs(residuals[1] - residuals[0]) > 1 / 30:
         raise ValueError('録音時計のドリフトを検出しました。一定オフセットでは安全に同期できません')
     return lag / SR, score, second, residuals

@@ -266,3 +266,13 @@ def test_sync_failure_is_saved_without_outputs_or_history(clips, tmp_path, bad):
         assert all(p.is_file() for p in paths)
     finally:
         engine.close()
+
+
+def test_partial_midsection_match_does_not_confirm_whole_recording():
+    rng = np.random.default_rng(123)
+    reference = rng.normal(size=30 * SR).astype('float32')
+    other = reference.copy()
+    other[:9 * SR] = rng.normal(size=9 * SR)
+    other[-9 * SR:] = rng.normal(size=9 * SR)
+    with pytest.raises(ValueError, match='前後'):
+        _estimate(reference, other)
