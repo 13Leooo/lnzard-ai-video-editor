@@ -187,5 +187,5 @@ def validate_plan(plan):
     if cursor != output["duration_frames"] or cursor not in [n * FPS for n in MODES]:
         raise ValueError("出力尺が不正です")
     audio = plan.get("audio")
-    if audio and (audio["mode"] != "continuous_music" or audio["timeline_in_frame"] != 0 or audio["source_in_frame"] != 0 or audio["duration_frames"] != cursor):
+    if audio and (audio["mode"] != "continuous_music" or audio["timeline_in_frame"] != 0 or (type(audio["source_in_frame"]) is not int or audio["source_in_frame"] < 0) or audio["duration_frames"] != cursor):
         raise ValueError("未対応の音声タイムラインです")
