@@ -71,7 +71,7 @@ def _estimate(reference, other):
     return lag / SR, score, second, residuals
 
 
-def synchronize(paths, manual_offsets=None):
+def synchronize(paths, manual_offsets=None, *, work_dir=None):
     if not 3 <= len(paths) <= 16:
         raise ValueError('カメラは3〜16台指定してください')
     media = [probe_media(p) for p in paths]
@@ -87,7 +87,7 @@ def synchronize(paths, manual_offsets=None):
     if any(x is not None and (isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or abs(x) > 86400) for x in manual):
         raise ValueError('手動オフセットは有限の秒数で指定してください')
     cameras = []
-    with tempfile.TemporaryDirectory(prefix='lnzard-sync-') as directory:
+    with tempfile.TemporaryDirectory(prefix='lnzard-sync-', dir=work_dir) as directory:
         reference = _audio(media[0], directory) if any(x is None for x in manual[1:]) else None
         for index, item in enumerate(media):
             confidence, competitor, residuals = None, None, []

@@ -286,7 +286,7 @@ class Pipeline:
                 sync_path = directory / 'sync.json'
                 if not sync_path.exists():
                     self.ensure_space(16 * 1024 ** 2)
-                    sync = synchronize(files, multicam.get('offsets'))
+                    sync = synchronize(files, multicam.get('offsets'), work_dir=temporary)
                     save_report(sync, sync_path)
                 else:
                     sync = json.loads(sync_path.read_text(encoding='utf-8'))
