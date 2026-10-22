@@ -2,3 +2,7 @@
 @media(max-width:800px){.workspace{grid-row:auto}aside{display:block}}
 
 #summary{white-space:pre-line;overflow-wrap:anywhere;margin-bottom:1rem}
+/* Touch-friendly forms and reports, including narrow cover displays. */
+:root{--bg:#0b0c10;--panel:#14161d;--line:#30343f;--accent:#b6f36a}select,textarea{min-width:0;max-width:100%}button,select{min-height:44px}button:disabled{opacity:.5;cursor:wait}a:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:3px}#reports label{min-width:0}#reports span{min-width:0;overflow-wrap:anywhere}header a{min-height:44px;display:inline-flex;align-items:center}header{flex-wrap:wrap;gap:12px}@media(max-width:800px){.layout{gap:16px}aside{min-width:0}.panel{padding:16px}.section-head{flex-wrap:wrap}}@media(max-width:420px){.brand{font-size:22px}.intro h1{font-size:25px}.workspace>button{display:block;width:100%}#reports button{width:100%;margin-left:0}main{padding:16px}#reports label{padding:12px 0}}
+
+.raw-report summary{cursor:pointer;min-height:44px;padding:12px 0;color:var(--accent);border-top:1px solid var(--line)}.raw-report summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
