@@ -16,6 +16,7 @@ def main():
     create = commands.add_parser("create", help="解析・計画作成・MP4出力")
     create.add_argument("inputs", nargs="+")
     create.add_argument("--analysis")
+    create.add_argument("--style", help="明示指定したediting_style.jsonの尺・カット間隔を適用。--secondsより優先")
     create.add_argument("--reuse-mode", choices=REUSE_MODES, default="prefer_unused")
     create.add_argument("--history-db", help="使用履歴SQLite。省略時LNZARD_HISTORY_DBまたは.lnzard/reuse.sqlite3")
     create.add_argument("--music", help="連続使用する音源。省略時は最初の動画")
@@ -42,7 +43,7 @@ def main():
             rights = json.loads(Path(args.rights).read_text(encoding="utf-8")) if args.rights else None
             if rights is not None and not isinstance(rights, dict):
                 raise ValueError("著作権情報はJSONオブジェクトにしてください")
-            plan = build_plan(args.inputs, args.analysis, music_source=args.music, seconds=args.seconds, allow_silent=args.allow_silent, rights=rights, reuse_mode=args.reuse_mode, history_db=args.history_db)
+            plan = build_plan(args.inputs, args.analysis, music_source=args.music, seconds=args.seconds, allow_silent=args.allow_silent, rights=rights, reuse_mode=args.reuse_mode, history_db=args.history_db, editing_style=json.loads(Path(args.style).read_text(encoding="utf-8")) if args.style else None)
             save_report(plan, args.plan)
             for warning in plan["warnings"]:
                 print(f"注意: {warning}")

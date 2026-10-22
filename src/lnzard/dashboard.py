@@ -45,6 +45,8 @@ def create_app(config, *, start_worker=True, mobile_options=None):
                 engine.stop()
 
     app = FastAPI(title="L-Nzard AI VIDEO EDITOR", lifespan=lifespan, docs_url=None, redoc_url=None)
+    from .viral_api import router as viral_router
+    app.include_router(viral_router(config.local_root / "viral"))
     app.state.pipeline = engine
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", *mobile_options.hosts])
 
