@@ -28,7 +28,9 @@ class Settings(BaseModel):
     rights: dict = Field(default_factory=dict)
 
 
-def create_app(config, *, start_worker=True):
+def create_app(config, *, start_worker=True, mobile_options=None):
+    from .mobile import MobileOptions, install_mobile
+    mobile_options = mobile_options or MobileOptions.from_env()
     engine = Pipeline(config)
     token = secrets.token_urlsafe(32)
 
@@ -44,10 +46,12 @@ def create_app(config, *, start_worker=True):
 
     app = FastAPI(title="L-Nzard AI VIDEO EDITOR", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.pipeline = engine
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", *mobile_options.hosts])
 
     @app.middleware("http")
     async def local_safety(request: Request, call_next):
+        if request.url.path.startswith("/mobile") or mobile_options.remote:
+            return await app.state.mobile.safety(request, call_next)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
             if (origin and origin.rstrip("/") != str(request.base_url).rstrip("/")) or not hmac.compare_digest(request.headers.get("x-lnzard-token", ""), token):
@@ -78,7 +82,9 @@ def create_app(config, *, start_worker=True):
         return FileResponse(WEB / "index.html")
 
     @app.get("/api/session")
-    def session():
+    def session(request: Request):
+        if mobile_options.remote:
+            return {"csrf_token": app.state.mobile.session(request)[1]}
         return {"csrf_token": token}
 
     @app.get("/api/jobs")
@@ -151,5 +157,6 @@ def create_app(config, *, start_worker=True):
         subprocess.Popen(["open", str(config.output)])
         return {"opened": True}
 
+    install_mobile(app, engine, mobile_options)
     app.mount("/static", StaticFiles(directory=WEB), name="static")
     return app

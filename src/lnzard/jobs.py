@@ -64,6 +64,8 @@ class JobStore:
 
     def enqueue(self, sha, source, local=None, *, automatic=True, parent=None):
         with self.db() as db:
+            # Serialize the duplicate check and INSERT across watcher/API requests.
+            db.execute("BEGIN IMMEDIATE")
             if automatic:
                 existing = db.execute("SELECT id FROM jobs WHERE auto_key=?", (sha,)).fetchone()
                 if existing:
