@@ -1,0 +1,4 @@
+#folder{overflow-wrap:anywhere}#reports label{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;padding:.8rem;border-bottom:1px solid #333}#reports input{width:auto}#reports button{margin-left:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;max-height:65vh;overflow:auto}textarea{width:100%;font-family:monospace}#message{white-space:pre-wrap;color:#a9ddff}.workspace{min-width:0}button{margin:.3rem 0}#summary{line-height:1.8}@media(max-width:650px){header{flex-wrap:wrap;gap:.8rem}main{padding:1rem}h1{font-size:1.7rem}}
+@media(max-width:800px){.workspace{grid-row:auto}aside{display:block}}
+
+#summary{white-space:pre-line;overflow-wrap:anywhere;margin-bottom:1rem}

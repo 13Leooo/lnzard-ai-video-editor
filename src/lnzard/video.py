@@ -11,9 +11,10 @@ from scenedetect import ContentDetector, SceneManager, open_video
 FPS = 30
 
 
-def probe_media(filename):
+def probe_media(filename, *, local_only=False):
     path = Path(filename).expanduser().resolve(strict=True)
-    run = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)], capture_output=True, text=True, timeout=60, check=True)
+    restriction = ["-protocol_whitelist", "file,pipe"] if local_only else []
+    run = subprocess.run(["ffprobe", *restriction, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)], capture_output=True, text=True, timeout=60, check=True)
     metadata = json.loads(run.stdout)
     streams = metadata.get("streams", [])
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
