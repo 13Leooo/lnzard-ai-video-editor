@@ -1,0 +1,341 @@
+"""Opt-in private PWA access. Never binds a socket or trusts forwarded headers."""
+from dataclasses import dataclass
+from contextlib import contextmanager
+import errno
+import hashlib
+import hmac
+import json
+import math
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import subprocess
+import threading
+import tempfile
+import time
+from urllib.parse import unquote, urlsplit
+import uuid
+
+from fastapi import HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
+
+WEB = Path(__file__).parent / 'web' / 'mobile'
+COOKIE = 'lnzard_mobile'
+SESSION_SECONDS = 8 * 60 * 60
+
+
+@dataclass(frozen=True)
+class MobileOptions:
+    token: str = ''
+    origin: str = ''
+    max_upload_bytes: int = 1024 ** 3
+
+    def __post_init__(self):
+        if self.token and (len(self.token) < 32 or len(self.token) > 512):
+            raise ValueError('LNZARD_MOBILE_TOKENは32〜512文字にしてください')
+        if type(self.max_upload_bytes) is not int or not 1 <= self.max_upload_bytes <= 20 * 1024 ** 3:
+            raise ValueError('アップロード上限は1バイト〜20 GiBです')
+        if self.origin:
+            p = urlsplit(self.origin)
+            if (not self.token or p.scheme != 'https' or not p.hostname or p.username or p.password
+                    or p.path or p.query or p.fragment or p.port not in (None, 443)
+                    or not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net', p.hostname)
+                    or self.origin != f'https://{p.hostname}'):
+                raise ValueError('遠隔利用にはトークンとhttps://<Mac名>.<tailnet>.ts.net形式のOriginが必要です')
+
+    @property
+    def remote(self):
+        return bool(self.origin)
+
+    @property
+    def hosts(self):
+        return [urlsplit(self.origin).hostname] if self.origin else []
+
+    @classmethod
+    def from_env(cls):
+        return cls(os.environ.get('LNZARD_MOBILE_TOKEN', ''), os.environ.get('LNZARD_MOBILE_ORIGIN', ''),
+                   int(os.environ.get('LNZARD_MOBILE_MAX_UPLOAD_BYTES', str(1024 ** 3))))
+
+
+class Mobile:
+    def __init__(self, engine, options):
+        self.engine, self.options = engine, options
+        self.sessions = {}
+        self.session_lock = threading.Lock()
+        self.attempts = []  # Global, bounded login budget; forwarded IPs are untrusted.
+        self.upload_slots = threading.BoundedSemaphore(2)
+        self.directory = engine.config.local_root / 'mobile-uploads'
+        if self.directory.is_symlink():
+            raise ValueError('mobile-uploadsにシンボリックリンクは使えません')
+        self.db_path = self.directory / 'uploads.sqlite3'
+        if self.db_path.is_symlink():
+            raise ValueError('アップロードDBにシンボリックリンクは使えません')
+        if options.token:
+            self.directory.mkdir(mode=0o700, exist_ok=True)
+            with self.db() as db:
+                db.execute('CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, name TEXT NOT NULL, sha TEXT NOT NULL, job_id TEXT)')
+
+    @contextmanager
+    def db(self):
+        db = sqlite3.connect(self.db_path, timeout=30)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def session(self, request):
+        value = request.cookies.get(COOKIE, '')
+        with self.session_lock:
+            now = time.monotonic()
+            self.sessions = {k: v for k, v in self.sessions.items() if v[0] > now}
+            return self.sessions.get(hashlib.sha256(value.encode()).hexdigest())
+
+    def origin(self, request):
+        if request.url.hostname in self.options.hosts:
+            return self.options.origin
+        return str(request.base_url).rstrip('/')
+
+    async def safety(self, request, call_next):
+        path = request.url.path
+        public = path in {'/mobile', '/mobile/', '/mobile/manifest.webmanifest', '/mobile/sw.js',
+                          '/mobile/app.js', '/mobile/style.css', '/mobile/icon-192.png', '/mobile/icon-512.png',
+                          '/mobile/api/login'}
+        protected = path.startswith('/mobile/api/') or (self.options.remote and path.startswith('/api/'))
+        session = self.session(request)
+        if protected and not public and not session:
+            response = JSONResponse({'detail': 'ログインが必要です'}, status_code=401)
+        elif request.method not in ('GET', 'HEAD', 'OPTIONS') and (protected or self.options.remote):
+            # A custom header plus strict Origin rejects cross-site and simple-form login CSRF.
+            origin = request.headers.get('origin')
+            if origin != self.origin(request):
+                response = JSONResponse({'detail': 'Originが一致しません'}, status_code=403)
+            elif path == '/mobile/api/login':
+                if request.headers.get('x-lnzard-login') != '1':
+                    response = JSONResponse({'detail': 'ログインヘッダーが必要です'}, status_code=403)
+                else:
+                    response = await call_next(request)
+            elif not session or not hmac.compare_digest(request.headers.get('x-lnzard-token', ''), session[1]):
+                response = JSONResponse({'detail': '操作用トークンが一致しません'}, status_code=403)
+            else:
+                response = await call_next(request)
+        else:
+            response = await call_next(request)
+        response.headers.update({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+                                 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
+                                 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+        return response
+
+    async def login(self, request):
+        if not self.options.token:
+            raise HTTPException(503, 'MacでLNZARD_MOBILE_TOKENを設定して再起動してください')
+        now = time.monotonic()
+        with self.session_lock:
+            self.attempts = [t for t in self.attempts if now - t < 60]
+            if len(self.attempts) >= 10:
+                raise HTTPException(429, 'ログイン試行が多すぎます。1分後に再試行してください')
+            self.attempts.append(now)
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 1024:
+                raise HTTPException(413, 'ログイン要求が大きすぎます')
+        try:
+            value = json.loads(body).get('token')
+        except (ValueError, AttributeError):
+            raise HTTPException(400, 'ログイン要求が不正です')
+        if not isinstance(value, str) or not hmac.compare_digest(hashlib.sha256(value.encode()).digest(), hashlib.sha256(self.options.token.encode()).digest()):
+            raise HTTPException(401, '認証に失敗しました')
+        cookie, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        with self.session_lock:
+            self.sessions = {k: v for k, v in self.sessions.items() if v[0] > now}
+            if len(self.sessions) >= 32:
+                raise HTTPException(429, 'セッション数の上限です')
+            self.sessions.pop(hashlib.sha256(request.cookies.get(COOKIE, '').encode()).hexdigest(), None)
+            self.sessions[hashlib.sha256(cookie.encode()).hexdigest()] = (now + SESSION_SECONDS, csrf)
+        response = JSONResponse({'csrf_token': csrf, 'max_upload_bytes': self.options.max_upload_bytes})
+        response.set_cookie(COOKIE, cookie, max_age=SESSION_SECONDS, httponly=True, secure=self.options.remote,
+                            samesite='strict', path='/')
+        return response
+
+    async def upload(self, request):
+        if not self.upload_slots.acquire(blocking=False):
+            raise HTTPException(429, '同時アップロード上限です')
+        try:
+            return await self._upload(request)
+        finally:
+            self.upload_slots.release()
+
+    async def _upload(self, request):
+        # Browser sends the raw File, so multipart parsers cannot spool an unbounded body.
+        name = unquote(request.headers.get('x-upload-name', ''))
+        if (not name or len(name) > 180 or '/' in name or '\\' in name or name in {'.', '..'}
+                or any(ord(c) < 32 or ord(c) == 127 for c in name) or Path(name).suffix.lower() not in {'.mp4', '.mov'}):
+            raise HTTPException(400, 'MP4/MOVの安全なファイル名を指定してください')
+        if request.headers.get('content-type', '').split(';')[0] not in {'video/mp4', 'video/quicktime', 'application/octet-stream'}:
+            raise HTTPException(415, '動画形式が未対応です')
+        try:
+            length = int(request.headers.get('content-length', '0'))
+        except ValueError:
+            raise HTTPException(400, 'Content-Lengthが不正です')
+        if length < 0 or length > self.options.max_upload_bytes:
+            raise HTTPException(413, 'アップロード上限を超えています')
+        key = uuid.uuid4().hex
+        # Never put user-supplied names in a filesystem path.
+        part = self.directory / f'.{key}.part'
+        target = self.directory / (key + Path(name).suffix.lower())
+        total, sha = 0, hashlib.sha256()
+        published = False
+        try:
+            await run_in_threadpool(self.engine.ensure_space, max(length * 3, 1024 * 1024))
+            with part.open('xb') as out:
+                os.chmod(part, 0o600)
+                async for chunk in request.stream():
+                    total += len(chunk)
+                    if total > self.options.max_upload_bytes:
+                        raise HTTPException(413, 'アップロード上限を超えています')
+                    await run_in_threadpool(self.engine.ensure_space, total * 3 + 1024 * 1024)
+                    sha.update(chunk)
+                    await run_in_threadpool(out.write, chunk)
+                await run_in_threadpool(out.flush)
+                await run_in_threadpool(os.fsync, out.fileno())
+            if not total or (length and length != total):
+                raise HTTPException(400, '空の動画または不完全なアップロードです')
+            await run_in_threadpool(validate_upload, part)
+            os.link(part, target)
+            published = True
+            with self.db() as db:
+                db.execute('INSERT INTO uploads VALUES (?,?,?,NULL)', (key, target.name, sha.hexdigest()))
+            return {'upload_id': key, 'name': name, 'bytes': total}
+        except OSError as exc:
+            if published:
+                target.unlink(missing_ok=True)
+            raise HTTPException(507 if exc.errno in {errno.ENOSPC, errno.EDQUOT} or '容量不足' in str(exc) else 503,
+                                '保存容量またはローカルストレージを確認してください') from exc
+        except BaseException:
+            if published:
+                target.unlink(missing_ok=True)
+            raise
+        finally:
+            part.unlink(missing_ok=True)
+
+    def register(self, key):
+        if not re.fullmatch('[a-f0-9]{32}', key):
+            raise HTTPException(404, 'アップロードが見つかりません')
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT name,sha,job_id FROM uploads WHERE id=?', (key,)).fetchone()
+            if not row:
+                raise HTTPException(404, 'アップロードが見つかりません')
+            name, sha, job_id = row
+            if job_id:
+                return self.engine.store.get(job_id)
+            self.engine.config.check_drive()
+            source = self.directory / name
+            if source.is_symlink() or not source.is_file():
+                raise HTTPException(409, 'アップロードファイルを確認してください')
+            from .ingest import digest
+            if digest(source) != sha:
+                raise HTTPException(409, 'アップロード後にファイルが変更されました')
+            # The validated, complete local upload is immutable through this API.
+            # No watcher sees partial uploads; no original or Drive input is moved.
+            self.engine.ensure_space(source.stat().st_size * 3, output=True)
+            from .transfers import verified_copy
+            local = self.engine.config.vault / (sha + source.suffix)
+            with tempfile.TemporaryDirectory(prefix='.register-', dir=self.directory) as temporary:
+                verified_copy(source, local, temporary_dir=temporary, expected_sha=sha)
+            job = self.engine.store.enqueue(sha, source, local=local)
+            db.execute('UPDATE uploads SET job_id=? WHERE id=?', (job['id'], key))
+        self.engine.changed.set()
+        return job
+
+
+def validate_upload(path):
+    try:
+        result = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-f', 'mov',
+                                 '-show_streams', '-show_format', '-of', 'json', str(path)],
+                                capture_output=True, timeout=60, check=True)
+        data = json.loads(result.stdout)
+        if not any(s.get('codec_type') == 'video' for s in data.get('streams', [])):
+            raise ValueError('no video')
+        duration = float(data.get('format', {}).get('duration', 0))
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError('no duration')
+    except (subprocess.SubprocessError, ValueError, KeyError) as exc:
+        raise HTTPException(422, '有効なMP4/MOV動画を確認できません') from exc
+
+
+def install_mobile(app, engine, options):
+    mobile = app.state.mobile = Mobile(engine, options)
+
+    @app.get('/mobile')
+    def redirect():
+        return RedirectResponse('/mobile/')
+
+    @app.get('/mobile/')
+    def page():
+        return FileResponse(WEB / 'index.html')
+
+    @app.get('/mobile/{asset}')
+    def asset(asset: str):
+        types = {'app.js': 'application/javascript', 'sw.js': 'application/javascript', 'style.css': 'text/css',
+                 'manifest.webmanifest': 'application/manifest+json', 'icon-192.png': 'image/png', 'icon-512.png': 'image/png'}
+        if asset not in types:
+            raise HTTPException(404)
+        return FileResponse(WEB / asset, media_type=types[asset])
+
+    @app.post('/mobile/api/login')
+    async def login(request: Request):
+        return await mobile.login(request)
+
+    @app.get('/mobile/api/session')
+    def session(request: Request):
+        return {'csrf_token': mobile.session(request)[1], 'max_upload_bytes': options.max_upload_bytes}
+
+    @app.post('/mobile/api/logout')
+    def logout(request: Request):
+        with mobile.session_lock:
+            mobile.sessions.pop(hashlib.sha256(request.cookies.get(COOKIE, '').encode()).hexdigest(), None)
+        response = JSONResponse({'logged_out': True})
+        response.delete_cookie(COOKIE, path='/', secure=options.remote, httponly=True, samesite='strict')
+        return response
+
+    @app.get('/mobile/api/jobs')
+    def jobs():
+        return [mobile_job(j) for j in engine.store.list()]
+
+    @app.get('/mobile/api/status')
+    def status():
+        return {'worker_alive': bool(engine.thread and engine.thread.is_alive()), 'last_error': engine.last_error}
+
+    @app.post('/mobile/api/uploads', status_code=201)
+    async def upload(request: Request):
+        return await mobile.upload(request)
+
+    @app.post('/mobile/api/uploads/{key}/jobs')
+    def register(key: str):
+        try:
+            return mobile_job(mobile.register(key))
+        except OSError as exc:
+            raise HTTPException(507 if exc.errno in {errno.ENOSPC, errno.EDQUOT} or '容量不足' in str(exc) else 503,
+                                '登録用の保存容量またはローカルストレージを確認してください') from exc
+
+    @app.get('/mobile/api/jobs/{key}/preview')
+    @app.get('/mobile/api/jobs/{key}/download')
+    def video(key: str, request: Request):
+        job = engine.store.get(key)
+        if job['status'] != 'completed':
+            raise HTTPException(409, '完成したジョブだけ再生できます')
+        folder = engine.artifacts(key)
+        path = folder / 'final.mp4'
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != folder.resolve():
+            raise HTTPException(404, '完成動画がありません')
+        return FileResponse(path, media_type='video/mp4', filename='lnzard-' + key + '.mp4',
+                            content_disposition_type='attachment' if request.url.path.endswith('/download') else 'inline')
+
+
+def mobile_job(job):
+    return {k: job[k] for k in ('id', 'status', 'stage', 'error', 'created_at')}
