@@ -136,11 +136,19 @@ def test_real_multicam_mp4_xml_audio_and_vfr(clips, tmp_path):
     actual = np.frombuffer(raw, dtype='<f4')[:15 * 8000]
     # Compare to exactly the master recording interval 4..19 seconds. A camera
     # switch must not reset, concatenate or substitute another camera's audio.
-    expected = subprocess.run(['ffmpeg', '-v', 'error', '-ss', '4', '-i', str(clips[0][0]), '-t', '15', '-map', '0:a:0', '-ac', '1', '-ar', '8000', '-f', 'f32le', '-'], capture_output=True, check=True).stdout
-    expected = np.frombuffer(expected, dtype='<f4')
+    # Decode from the beginning and slice samples: input-side AAC seeking has
+    # decoder preroll/edit-list behavior and must not define our reference clock.
+    master = decode_pcm(clips[0][0], 8000)
+    expected = master[4 * 8000:19 * 8000]
+    original, sample_rate = sf.read(clips[3], dtype='float32')
+    assert sample_rate == 8000
+    original = original[4 * sample_rate:19 * sample_rate]
     for start in [0, 3, 6, 9, 12]:
         a, b = actual[start * 8000:(start + 2) * 8000], expected[start * 8000:(start + 2) * 8000]
-        assert np.corrcoef(a, b)[0, 1] > .9
+        correlation = np.corrcoef(a, b)[0, 1]
+        assert correlation > .9, f'window={start}s master_in=120 frames correlation={correlation}'
+        # Independent pre-encoding PCM also rules out two equally shifted AAC decodes.
+        assert np.corrcoef(a, original[start * 8000:(start + 2) * 8000])[0, 1] > .9
     brightness = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(output), '-map', '0:v:0', '-vf', 'scale=1:1,format=gray', '-f', 'rawvideo', '-'], capture_output=True, check=True).stdout
     # The same global event at 12s appears at output 8s regardless of the
     # camera active at the cut; its master pulse must remain there as well.
@@ -276,3 +284,36 @@ def test_partial_midsection_match_does_not_confirm_whole_recording():
     other[-9 * SR:] = rng.normal(size=9 * SR)
     with pytest.raises(ValueError, match='前後'):
         _estimate(reference, other)
+
+
+def decode_pcm(path, sample_rate=48000):
+    result = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-map', '0:a:0', '-ac', '1',
+                             '-ar', str(sample_rate), '-f', 'f32le', '-'], capture_output=True, check=True)
+    return np.frombuffer(result.stdout, dtype='<f4')
+
+
+@pytest.mark.parametrize('master,external_start', [(1, None), (0, 131 / 30)])
+def test_render_nonreference_and_external_master_exact_start(clips, tmp_path, master, external_start):
+    # CAM2 begins at global 2s: its master interval must start at local 2s.
+    # The external case starts between AAC packet boundaries and at a noninteger
+    # 8kHz sample: the comparison clock is the renderer's exact 48kHz grid.
+    sync = synchronize(clips[0], [0, 2, 4])
+    external = clips[3] if external_start is not None else None
+    plan = build_multicam_plan(sync, seconds=15, master=master, external=external,
+                               external_start_seconds=external_start)
+    before = {p: digest(p) for p in [*clips[0], clips[3]]}
+    output = tmp_path / 'master.mp4'
+    render_plan(plan, output, record_history=False)
+    actual = decode_pcm(output)
+    audio = plan['audio']
+    expected = decode_pcm(audio['path'])
+    start = audio['source_in_frame'] * 1600
+    expected = expected[start:start + 15 * 48000]
+    assert audio['source_in_frame'] == (60 if external is None else 131)
+    assert len(expected) == 15 * 48000
+    assert len(actual) >= len(expected)
+    for second in [0, 3, 6, 9, 12]:
+        window = slice(second * 48000, (second + 2) * 48000)
+        correlation = np.corrcoef(actual[window], expected[window])[0, 1]
+        assert correlation > .9, f'master={master} frame={audio["source_in_frame"]} window={second}s correlation={correlation}'
+    assert {p: digest(p) for p in before} == before
