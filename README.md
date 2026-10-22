@@ -2,6 +2,8 @@
 
 ## Mobile PWA — Phase 1
 
+`/mobile/` は統合ホームになりました。AI VIDEO EDITOR・AI VIRAL ANALYZER・AI MULTICAM・MY PROJECTSへの入口、利用条件、画面例は[統合ランチャー](docs/studio-launcher.md)を参照してください。
+
 Galaxyから操作する `/mobile` 画面を追加しました。認証付き素材アップロード・AI編集登録・進捗確認・完成動画の再生／ダウンロードに対応します。既定のlocalhost起動を維持し、遠隔利用は明示的な認証とTailscale内HTTPS設定が必要です。[セットアップ・安全な接続・制約](docs/mobile-pwa.md)を参照してください。実Mac M1・Galaxy・Tailscale接続は未検証です。
 
 DJ動画を安全に取り込むPythonアプリです。現在は **Phase 1（素材のローカル保存）・Phase 2（音楽解析）・Phase 3（縦動画の自動編集）・Phase 4（Premiere用XML）・Phase 5（SMART REUSE履歴）・Phase 6（Drive自動処理・管理UI）** を実装しています。Premiere用XMLの読み込み互換性は実機未検証です。

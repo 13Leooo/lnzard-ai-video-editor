@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let token='';
-async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','x-lnzard-token':token}:{},body:body?JSON.stringify(body):undefined});const data=await r.json();if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;}
+async function api(path,body){const r=await fetch(path,{credentials:'same-origin',cache:'no-store',method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','x-lnzard-token':token}:{},body:body?JSON.stringify(body):undefined});const data=await r.json();if(r.status===401)throw Error('セッションが切れています。統合ホームでログインしてください。');if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;}
 function show(data){
   $('report').textContent=JSON.stringify(data,null,2);
   if(data.video){

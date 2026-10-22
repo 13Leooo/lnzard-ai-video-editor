@@ -279,6 +279,14 @@ def install_mobile(app, engine, options):
     def page():
         return FileResponse(WEB / 'index.html')
 
+    @app.get('/mobile/viral')
+    def viral_page():
+        return FileResponse(WEB.parent / 'viral.html')
+
+    @app.get('/mobile/multicam')
+    def multicam_page():
+        return FileResponse(WEB.parent / 'index.html')
+
     @app.get('/mobile/{asset}')
     def asset(asset: str):
         types = {'app.js': 'application/javascript', 'sw.js': 'application/javascript', 'style.css': 'text/css',
