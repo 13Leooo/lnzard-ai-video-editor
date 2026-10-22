@@ -212,7 +212,7 @@ def build_xml(plan, name="L-Nzard DJ Edit"):
             raise ValueError("音声開始オフセットがある素材のXML同期は未対応です。正規化した音源で再計画してください")
         if not details["audio"]:
             raise ValueError("指定音源に音声ストリームがありません")
-        if Fraction(audio["duration_frames"], 30) > details["duration"] + Fraction(1, 20):
+        if Fraction(audio["source_in_frame"] + audio["duration_frames"], 30) > details["duration"] + Fraction(1, 20):
             raise ValueError("実音源がタイムラインより短いためXMLを作成できません")
         role = "embedded_source_audio" if path in {str(Path(s["path"]).resolve()) for s in sources} else "external_bgm"
         channels = int(details["audio"]["channels"])
@@ -221,7 +221,7 @@ def build_xml(plan, name="L-Nzard DJ Edit"):
         for channel in range(1, channels + 1):
             audio_track = _add(audio_media, "track")
             _add(audio_track, "outputchannelindex", channel)
-            clip, file = _clip(audio_track, f"audio-clip-{channel}", f"{role}: {details['path'].name}", 0, audio["duration_frames"], 0, audio["duration_frames"], refs[path], "audio", channel)
+            clip, file = _clip(audio_track, f"audio-clip-{channel}", f"{role}: {details['path'].name}", 0, audio["duration_frames"], audio["source_in_frame"], audio["source_in_frame"] + audio["duration_frames"], refs[path], "audio", channel)
             attach(file, audio)
             logging = _add(clip, "logginginfo")
             _add(logging, "lognote", json.dumps({"role": role, "mode": audio["mode"], "rights": audio.get("rights", {})}, ensure_ascii=False, allow_nan=False))
@@ -303,7 +303,7 @@ def validate_xml(document, plan):
         if text(clip, "sourcetrack/mediatype") != "audio" or text(clip, "sourcetrack/trackindex") != str(channel):
             raise ValueError("XMLの音声チャンネル参照が不正です")
         audio = plan["audio"]
-        check_clip(clip, (0, audio["duration_frames"], 0, audio["duration_frames"]), resolved_audio["path"])
+        check_clip(clip, (0, audio["duration_frames"], audio["source_in_frame"], audio["source_in_frame"] + audio["duration_frames"]), resolved_audio["path"])
     return root
 
 

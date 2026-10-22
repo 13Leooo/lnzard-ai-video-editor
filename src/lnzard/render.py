@@ -88,7 +88,8 @@ def render_plan(plan, filename, *, history_db=None, record_history=True, work_di
         if plan["audio"]:
             music = protected_media[-1]
             offset = music["audio_offset_seconds"]
-            args += ["-i", music["path"], "-filter_complex", f"[1:a:0]asetpts=PTS-STARTPTS+{offset:.9f}/TB,aresample=48000:async=1:first_pts=0,apad,atrim=end_sample={frames * 1600}[a]",
+            audio_in = plan["audio"]["source_in_frame"]
+            args += ["-i", music["path"], "-filter_complex", f"[1:a:0]asetpts=PTS-STARTPTS+{offset:.9f}/TB,aresample=48000:async=1:first_pts=0,apad,atrim=start_sample={audio_in * 1600}:end_sample={(audio_in + frames) * 1600},asetpts=PTS-STARTPTS[a]",
                      "-map", "0:v:0", "-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-filter_complex_threads", "1"]
         else:
             args += ["-map", "0:v:0", "-an"]

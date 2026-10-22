@@ -18,6 +18,7 @@ from .config import Config
 from .edit_plan import build_plan, validate_plan
 from .ingest import Ingestor, digest, fingerprint
 from .jobs import JobStore
+from .multicam import synchronize, build_multicam_plan
 from .premiere_xml import export_xml, validate_xml
 from .render import render_plan, validate_rendered_output
 from .reuse_history import identify_source, record_completed_usage
@@ -274,8 +275,32 @@ class Pipeline:
             analysis_path = directory / "audio-analysis.json"
             plan_path = directory / "edit_plan.json"
             mp4, xml = directory / "final.mp4", directory / "timeline.xml"
+            multicam = job['settings'].get('multicam')
+            sync = None
+            if multicam:
+                rows = [self.store.get(i) for i in multicam['source_ids']]
+                files = [Path(r['local_path']) for r in rows]
+                for path, row in zip(files, rows):
+                    if path.is_symlink() or path.resolve().parent != self.config.vault.resolve() or digest(path) != row['sha256']:
+                        raise ValueError('マルチカメラのローカル素材が変更されています')
+                sync_path = directory / 'sync.json'
+                if not sync_path.exists():
+                    self.ensure_space(16 * 1024 ** 2)
+                    sync = synchronize(files, multicam.get('offsets'), work_dir=temporary)
+                    save_report(sync, sync_path)
+                else:
+                    sync = json.loads(sync_path.read_text(encoding='utf-8'))
+                    for item in sync['cameras']:
+                        identify_source(item)
+                    if [c['sha256'] for c in sync['cameras']] != [r['sha256'] for r in rows]:
+                        raise ValueError('同期結果と選択素材が一致しません')
+                if job['settings'].get('multicam_approved') and job['settings'].get('multicam_sync_sha256') != digest(sync_path):
+                    raise ValueError('確認後に同期結果が変更されています。新しいグループで同期し直してください')
+                if not job['settings'].get('multicam_approved'):
+                    self.store.change(key, status='awaiting_sync', stage='sync_review')
+                    return
             if not plan_path.exists():
-                music = self._music_source(job, directory)
+                music = files[multicam['master']] if multicam and job['settings'].get('bgm') is None else self._music_source(job, directory)
                 if not analysis_path.exists():
                     duration = probe_media(music)["audio_duration_seconds"]
                     self.ensure_space(int(duration * 44100) + job["settings"]["seconds"] * 8_000_000)
@@ -284,9 +309,21 @@ class Pipeline:
                         save_report(report, temporary / "audio-error.json")
                         raise ValueError(report.get("error", "音楽解析失敗"))
                     save_report(report, analysis_path)
-                plan = build_plan([source], analysis_path, music_source=music, seconds=job["settings"]["seconds"], allow_silent=True,
-                                  rights=job["settings"].get("rights"), reuse_mode=job["settings"]["reuse_mode"], history_db=self.config.history_db)
+                if multicam:
+                    plan = build_multicam_plan(sync, seconds=job['settings']['seconds'], master=multicam['master'],
+                                              external=music if job['settings'].get('bgm') else None,
+                                              external_start_seconds=multicam.get('external_start'), analysis_file=analysis_path,
+                                              rights=job['settings'].get('rights'), reuse_mode=job['settings']['reuse_mode'], history_db=self.config.history_db)
+                else:
+                    plan = build_plan([source], analysis_path, music_source=music, seconds=job["settings"]["seconds"], allow_silent=True,
+                                      rights=job["settings"].get("rights"), reuse_mode=job["settings"]["reuse_mode"], history_db=self.config.history_db)
+                if multicam:
+                    plan['multicam']['sync_sha256'] = digest(sync_path)
                 save_report(plan, plan_path)
+            if multicam:
+                saved_plan = json.loads(plan_path.read_text(encoding='utf-8'))
+                if saved_plan.get('multicam', {}).get('sync_sha256') != digest(sync_path):
+                    raise ValueError('同期結果と保存済み編集プランが一致しません')
             original_plan_path = plan_path
             revision = directory / "compatibility-v1"
             if revision.is_symlink():
@@ -330,6 +367,10 @@ class Pipeline:
             stage = "exporting"
             self.store.change(key, status="exporting")
             sources = {"final.mp4": mp4, "timeline.xml": xml, "edit_plan.json": plan_path, "audio-analysis.json": analysis_path}
+            if multicam:
+                if digest(sync_path) != job['settings']['multicam_sync_sha256']:
+                    raise ValueError('処理中に同期結果が変更されました')
+                sources['sync.json'] = directory / 'sync.json'
             self.ensure_space(sum(p.stat().st_size for p in sources.values()) * 2, output=True)
             output = publish_bundle(self.config.output, key, sources)
             stage = "finalizing"
