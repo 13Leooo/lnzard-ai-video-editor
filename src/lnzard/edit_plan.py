@@ -44,7 +44,12 @@ def load_music_analysis(filename, music):
         return empty, [f"音楽解析読込失敗。定間隔カットへフォールバック: {exc}"]
 
 
-def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, allow_silent=False, rights=None, reuse_mode="prefer_unused", history_db=None):
+def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, allow_silent=False, rights=None, reuse_mode="prefer_unused", history_db=None, editing_style=None):
+    style_fields = None
+    if editing_style is not None:
+        from .viral import validate_style
+        style_fields = validate_style(editing_style)
+        seconds = style_fields["seconds"]
     if reuse_mode not in REUSE_MODES:
         raise ValueError("未対応のSMART REUSEモードです")
     history_db = Path(history_db).expanduser().resolve() if history_db is not None else default_history_path()
@@ -98,6 +103,8 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
         bpm = data.get("bpm")
         if bpm:
             desired = round(min(4, max(.5, (2 if buildup else 4) * 60 / bpm)) * FPS)
+        if style_fields is not None:
+            desired = max(FPS // 2, round(style_fields["cut_interval_seconds"] * FPS * (.5 if buildup else 1)))
         ideal = min(total, cursor + desired)
         nearby = [b for b in beats if cursor + 8 <= b <= min(total, cursor + desired + FPS)]
         end = min(nearby, key=lambda b: abs(b - ideal)) if nearby and ideal < total else ideal
@@ -159,6 +166,8 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
             "music_analysis": {"path": str(Path(analysis_file).resolve()) if analysis_file else None, "bpm": data.get("bpm"), "beat_frames": beats},
             "segments": segments, "warnings": warnings + ["中央クロップです。人物追跡は行いません。音声は指定音源の先頭から連続使用し、並べ替えた映像との口元・手元の一致は保証しません。"]}
     validate_plan(plan)
+    if editing_style is not None:
+        plan["editing_style"] = {"style_id": editing_style.get("style_id"), "reference_ids": editing_style.get("reference_ids", []), "applied": dict(style_fields)}
     return plan
 
 
@@ -187,5 +196,5 @@ def validate_plan(plan):
     if cursor != output["duration_frames"] or cursor not in [n * FPS for n in MODES]:
         raise ValueError("出力尺が不正です")
     audio = plan.get("audio")
-    if audio and (audio["mode"] != "continuous_music" or audio["timeline_in_frame"] != 0 or audio["source_in_frame"] != 0 or audio["duration_frames"] != cursor):
+    if audio and (audio["mode"] != "continuous_music" or audio["timeline_in_frame"] != 0 or (type(audio["source_in_frame"]) is not int or audio["source_in_frame"] < 0) or audio["duration_frames"] != cursor):
         raise ValueError("未対応の音声タイムラインです")

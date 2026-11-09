@@ -19,6 +19,7 @@ from urllib.parse import unquote, urlsplit
 import uuid
 
 from fastapi import HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -233,24 +234,56 @@ class Mobile:
             name, sha, job_id = row
             if job_id:
                 return self.engine.store.get(job_id)
-            self.engine.config.check_drive()
-            source = self.directory / name
-            if source.is_symlink() or not source.is_file():
-                raise HTTPException(409, 'アップロードファイルを確認してください')
-            from .ingest import digest
-            if digest(source) != sha:
-                raise HTTPException(409, 'アップロード後にファイルが変更されました')
-            # The validated, complete local upload is immutable through this API.
-            # No watcher sees partial uploads; no original or Drive input is moved.
-            self.engine.ensure_space(source.stat().st_size * 3, output=True)
-            from .transfers import verified_copy
-            local = self.engine.config.vault / (sha + source.suffix)
-            with tempfile.TemporaryDirectory(prefix='.register-', dir=self.directory) as temporary:
-                verified_copy(source, local, temporary_dir=temporary, expected_sha=sha)
+            source, local = self.prepare_upload(name, sha)
             job = self.engine.store.enqueue(sha, source, local=local)
             db.execute('UPDATE uploads SET job_id=? WHERE id=?', (job['id'], key))
         self.engine.changed.set()
         return job
+
+
+    def prepare_upload(self, name, sha):
+        self.engine.config.check_drive()
+        source = self.directory / name
+        if source.is_symlink() or not source.is_file():
+            raise HTTPException(409, 'アップロードファイルを確認してください')
+        from .ingest import digest
+        if digest(source) != sha:
+            raise HTTPException(409, 'アップロード後にファイルが変更されました')
+        # The validated, complete local upload is immutable through this API.
+        # No watcher sees partial uploads; no original or Drive input is moved.
+        self.engine.ensure_space(source.stat().st_size * 3, output=True)
+        from .transfers import verified_copy
+        local = self.engine.config.vault / (sha + source.suffix)
+        with tempfile.TemporaryDirectory(prefix='.register-', dir=self.directory) as temporary:
+            verified_copy(source, local, temporary_dir=temporary, expected_sha=sha)
+        return source, local
+
+    def register_multicam(self, upload_ids):
+        if len(upload_ids) != 3 or len(set(upload_ids)) != 3 or any(not re.fullmatch('[a-f0-9]{32}', key) for key in upload_ids):
+            raise HTTPException(422, 'CAM 1・2・3に異なる動画を1本ずつ指定してください')
+        identity = 'mobile-multicam:' + hashlib.sha256(json.dumps(upload_ids).encode()).hexdigest()
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            rows = [db.execute('SELECT name,sha FROM uploads WHERE id=?', (key,)).fetchone() for key in upload_ids]
+            if any(row is None for row in rows):
+                raise HTTPException(404, '送信済みの動画が見つかりません')
+            if len({row[1] for row in rows}) != 3:
+                raise HTTPException(409, '同じ動画は複数のカメラに使えません。同時撮影の別の3本を選んでください')
+            sources = []
+            for name, sha in rows:
+                source, local = self.prepare_upload(name, sha)
+                material = self.engine.store.enqueue(sha, source, local, automatic=False,
+                    dedupe_key='mobile-material:' + sha, material_only=True)
+                sources.append(material['id'])
+            job = self.engine.store.multicam(sources, request_key=identity, mobile_auto=True)
+        self.engine.changed.set()
+        return job
+
+
+class MulticamUploads(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    upload_ids: list[str] = Field(min_length=3, max_length=3)
+    simultaneous: StrictBool
 
 
 def validate_upload(path):
@@ -279,9 +312,17 @@ def install_mobile(app, engine, options):
     def page():
         return FileResponse(WEB / 'index.html')
 
+    @app.get('/mobile/viral')
+    def viral_page():
+        return FileResponse(WEB.parent / 'viral.html')
+
+    @app.get('/mobile/multicam')
+    def multicam_page():
+        return FileResponse(WEB.parent / 'index.html')
+
     @app.get('/mobile/{asset}')
     def asset(asset: str):
-        types = {'app.js': 'application/javascript', 'sw.js': 'application/javascript', 'style.css': 'text/css',
+        types = {'app.js': 'application/javascript', 'client.js': 'application/javascript', 'sw.js': 'application/javascript', 'style.css': 'text/css',
                  'manifest.webmanifest': 'application/manifest+json', 'icon-192.png': 'image/png', 'icon-512.png': 'image/png'}
         if asset not in types:
             raise HTTPException(404)
@@ -305,7 +346,7 @@ def install_mobile(app, engine, options):
 
     @app.get('/mobile/api/jobs')
     def jobs():
-        return [mobile_job(j) for j in engine.store.list()]
+        return [mobile_job(j) for j in engine.store.list() if j['status'] != 'material']
 
     @app.get('/mobile/api/status')
     def status():
@@ -323,6 +364,50 @@ def install_mobile(app, engine, options):
             raise HTTPException(507 if exc.errno in {errno.ENOSPC, errno.EDQUOT} or '容量不足' in str(exc) else 503,
                                 '登録用の保存容量またはローカルストレージを確認してください') from exc
 
+    @app.post('/mobile/api/multicam')
+    async def multicam(request: Request):
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 2048:
+                raise HTTPException(413, '登録要求が大きすぎます')
+        try:
+            value = MulticamUploads.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422, '同時撮影した3本の動画と確認が必要です') from None
+        if not value.simultaneous:
+            raise HTTPException(422, '同時撮影した3本だけに対応しています。別撮りは未対応です')
+        try:
+            return mobile_job(await run_in_threadpool(mobile.register_multicam, value.upload_ids))
+        except OSError as exc:
+            raise HTTPException(507 if exc.errno in {errno.ENOSPC, errno.EDQUOT} else 503,
+                                '保存容量またはローカルストレージを確認してください') from exc
+
+    @app.get('/mobile/api/jobs/{key}/sync')
+    def sync_report(key: str):
+        job = engine.store.get(key)
+        if not job['settings'].get('multicam'):
+            raise HTTPException(404, '3本編集のジョブではありません')
+        path = engine.jobdir(key) / 'sync.json'
+        if path.is_symlink() or not path.is_file():
+            raise HTTPException(409, '同期結果はまだありません。編集状態とエラーを確認してください')
+        report = json.loads(path.read_text(encoding='utf-8'))
+        fields = ('id', 'method', 'offset_seconds', 'offset_frames', 'quantization_error_ms',
+                  'confidence', 'competing_score', 'drift_residual_seconds')
+        return {'cameras': [{name: camera[name] for name in fields} for camera in report['cameras']],
+                'warnings': report['warnings'], 'analysis_limit_seconds': report['analysis_limit_seconds']}
+
+    @app.get('/mobile/api/jobs/{key}/xml')
+    def xml(key: str):
+        job = engine.store.get(key)
+        if job['status'] != 'completed':
+            raise HTTPException(409, '完成したジョブだけXMLを保存できます')
+        folder = engine.artifacts(key)
+        path = folder / 'timeline.xml'
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != folder.resolve():
+            raise HTTPException(404, '編集用XMLがありません')
+        return FileResponse(path, media_type='application/xml', filename='lnzard-' + key + '.xml', content_disposition_type='attachment')
+
     @app.get('/mobile/api/jobs/{key}/preview')
     @app.get('/mobile/api/jobs/{key}/download')
     def video(key: str, request: Request):
@@ -338,4 +423,5 @@ def install_mobile(app, engine, options):
 
 
 def mobile_job(job):
-    return {k: job[k] for k in ('id', 'status', 'stage', 'error', 'created_at')}
+    return {**{k: job[k] for k in ('id', 'status', 'stage', 'error', 'created_at')},
+            'kind': 'multicam' if job['settings'].get('multicam') else 'single'}

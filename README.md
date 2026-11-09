@@ -1,6 +1,12 @@
 # L-Nzard AI VIDEO EDITOR
 
+既存PRの依存関係・統合順序とMac M1での最短確認手順は [統合確認ガイド](docs/studio-integration.md) を参照してください。
+
+日本語UIからの3本編集は [操作・制約・Mac確認手順](docs/mobile-three-camera.md) を参照してください。
+
 ## Mobile PWA — Phase 1
+
+`/mobile/` は統合ホームになりました。AI VIDEO EDITOR・AI VIRAL ANALYZER・AI MULTICAM・MY PROJECTSへの入口、利用条件、画面例は[統合ランチャー](docs/studio-launcher.md)を参照してください。
 
 Galaxyから操作する `/mobile` 画面を追加しました。認証付き素材アップロード・AI編集登録・進捗確認・完成動画の再生／ダウンロードに対応します。既定のlocalhost起動を維持し、遠隔利用は明示的な認証とTailscale内HTTPS設定が必要です。[セットアップ・安全な接続・制約](docs/mobile-pwa.md)を参照してください。実Mac M1・Galaxy・Tailscale接続は未検証です。
 
@@ -392,3 +398,15 @@ Macのブラウザで`http://127.0.0.1:8765`を開きます。外部公開はし
 **OUTPUTへのローカルコピー完了とDriveのクラウド同期完了は別です。** Phase 6のSMART REUSEはMP4・XML・OUTPUTの検証後に確定します。XML失敗や転送失敗を完全成功とは扱いません。
 
 MacBook M1・実Google Drive・launchd・Premiere実機は未検証です。非標準FPS/VFRには互換メディア準備を追加しましたが、回転情報・色管理などの未検証条件は残り、あらゆるスマホ動画の自動処理を保証するものではありません。
+
+## AI MULTICAM EDITOR（初版）
+
+取り込み済みの3〜16カメラをStudioでグループ化し、音声同期の結果を確認してから、自動切り替えした縦MP4とPremiere XMLを生成できます。単一動画モードは維持します。
+
+[調査結果・3本でのMac確認手順・同期仕様・制限](docs/ai-multicam-editor.md)を参照してください。初版はルールベースで、音響同期が曖昧な場合は手動オフセットを使います。高度な人物認識やトレンド解析は行いません。
+
+### AI VIRAL ANALYZER（参考動画解析）
+
+正当に利用できるローカル参考動画を解析し、カット・映像特徴・音楽との関係をJSONに保存します。Studioの「参考動画解析」から登録・比較・編集スタイル保存ができます。既存の監視ジョブと使用履歴には影響しません。URL取得・自動OCR・投稿・自己学習は実装していません。
+
+[導入・CLI・文字注釈・スタイル適用・制限](docs/viral-analyzer.md)

@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .ingest import digest
 from .pipeline import Pipeline
 from .pipeline_config import validate_settings
 
@@ -28,9 +29,19 @@ class Settings(BaseModel):
     rights: dict = Field(default_factory=dict)
 
 
+class MulticamRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    source_ids: list[str] = Field(min_length=3, max_length=16)
+    master: int = Field(default=0, ge=0, le=15)
+    offsets: list[float | None] | None = None
+    bgm: str | None = None
+    external_start: float | None = Field(default=None, ge=0)
+
+
 def create_app(config, *, start_worker=True, mobile_options=None):
     from .mobile import MobileOptions, install_mobile
     mobile_options = mobile_options or MobileOptions.from_env()
+
     engine = Pipeline(config)
     token = secrets.token_urlsafe(32)
 
@@ -45,6 +56,8 @@ def create_app(config, *, start_worker=True, mobile_options=None):
                 engine.stop()
 
     app = FastAPI(title="L-Nzard AI VIDEO EDITOR", lifespan=lifespan, docs_url=None, redoc_url=None)
+    from .viral_api import router as viral_router
+    app.include_router(viral_router(config.local_root / "viral"))
     app.state.pipeline = engine
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", *mobile_options.hosts])
 
@@ -89,7 +102,32 @@ def create_app(config, *, start_worker=True, mobile_options=None):
 
     @app.get("/api/jobs")
     def jobs():
-        return engine.store.list()
+        return [job for job in engine.store.list() if job['status'] != 'material']
+
+    @app.get("/api/materials")
+    def materials():
+        seen, result = set(), []
+        for job in engine.store.list():
+            if job['local_path'] and not job['settings'].get('multicam') and job['sha256'] not in seen:
+                seen.add(job['sha256'])
+                result.append({'id': job['id'], 'name': Path(job['source_path']).name, 'sha256': job['sha256']})
+        return result
+
+    @app.post("/api/jobs/multicam")
+    def multicam(value: MulticamRequest):
+        job = engine.store.multicam(value.source_ids, master=value.master, offsets=value.offsets,
+                                    bgm=value.bgm, external_start=value.external_start)
+        engine.changed.set()
+        return job
+
+    @app.post("/api/jobs/{key}/start-multicam")
+    def start_multicam(key: str):
+        sync = engine.jobdir(key) / 'sync.json'
+        if sync.is_symlink() or not sync.is_file():
+            raise ValueError('確認可能な同期結果がありません')
+        job = engine.store.approve_multicam(key, digest(sync))
+        engine.changed.set()
+        return job
 
     @app.get("/api/jobs/{key}")
     def detail(key: str):
@@ -98,7 +136,9 @@ def create_app(config, *, start_worker=True, mobile_options=None):
         plan = engine.artifacts(key) / "edit_plan.json"
         if plan.exists():
             warnings = json.loads(plan.read_text(encoding="utf-8")).get("warnings", [])
-        return {"job": job, "events": engine.store.events(key), "warnings": warnings}
+        sync = engine.jobdir(key) / 'sync.json'
+        return {"job": job, "events": engine.store.events(key), "warnings": warnings,
+                'sync': json.loads(sync.read_text(encoding='utf-8')) if sync.is_file() else None}
 
     @app.get("/api/jobs/{key}/preview")
     def preview(key: str):

@@ -13,6 +13,7 @@ import pytest
 from lnzard.dashboard import create_app
 from lnzard.mobile import COOKIE, MobileOptions
 from lnzard.pipeline_config import PipelineConfig
+from lnzard.reuse_history import list_usage
 
 TOKEN = 'test-only-' + 'a' * 48
 REMOTE = 'https://studio.example-tailnet.ts.net'
@@ -171,6 +172,25 @@ def test_upload_register_duplicate_and_existing_worker_end_to_end(config, video)
         c.post('/mobile/api/logout',headers=headers)
         for suffix in ('preview','download'):
             assert c.get(f"/mobile/api/jobs/{job['id']}/{suffix}").status_code == 401
+
+
+    # Reopening must preserve jobs, settings, originals, outputs and reuse history.
+    settings = engine.store.settings()
+    events = engine.store.events(job['id'])
+    history = list_usage(config.history_db)
+    assert history
+    reopened = create_app(config, start_worker=False, mobile_options=MobileOptions(TOKEN))
+    with TestClient(reopened, base_url='http://127.0.0.1') as c:
+        assert c.get('/mobile/api/jobs').status_code == 401
+        h = login(c)
+        assert c.get('/mobile/api/jobs').json()[0]['id'] == job['id']
+        assert c.post(f'/mobile/api/uploads/{key}/jobs', headers=h).json()['id'] == job['id']
+        assert c.get(f"/mobile/api/jobs/{job['id']}/xml").content == (bundle/'timeline.xml').read_bytes()
+        assert reopened.state.pipeline.store.get(job['id']) == done
+        assert reopened.state.pipeline.store.settings() == settings
+        assert reopened.state.pipeline.store.events(job['id']) == events
+        assert list_usage(config.history_db) == history
+        assert all(p.read_bytes() == data for p,data in before.items())
 
 
 def test_preview_symlink_rejected(config, tmp_path):

@@ -1,59 +1,158 @@
-'use strict';
+import { StudioAPI as api } from './client.js';
 const $ = id => document.getElementById(id);
-let csrf = '', maxBytes = 0, uploadId = '', refreshing = false, activeUpload = null;
-const labels = {waiting:'待機中',analyzing:'音楽解析中',editing:'編集中',rendered:'動画出力済み',exporting:'XML出力中',finalizing:'保存中',completed:'完成',failed:'失敗'};
-function message(text='') {$('message').textContent=text;}
-function signedIn(value) {$('login').hidden=value;$('workspace').hidden=!value;if(!value){csrf='';$('jobs').replaceChildren();$('jobs').dataset.signature='';}}
-async function api(path, options={}) {
-  const response = await fetch(path, {credentials:'same-origin',cache:'no-store',...options,headers:{'X-LNzard-Token':csrf,...options.headers}});
-  if(response.status===401){signedIn(false);throw new Error('ログインしてください');}
-  if(!response.ok){let detail='通信に失敗しました';try{detail=(await response.json()).detail || detail;}catch{}throw new Error(typeof detail==='string'?detail:'要求を確認してください');}
-  return response.json();
+let loggedIn = false, maxBytes = 0, uploadId = '', activeUpload = null, refreshing = false;
+let registering = false, mode = 'one', multicamBusy = false, multicamSubmitted = false;
+let cameraUploads = ['', '', ''];
+const reuseAttempts = new Set();
+const labels = {waiting:'順番を待っています',analyzing:'動画と音楽を確認しています',editing:'編集中です',rendered:'仕上げています',exporting:'編集データを作っています',finalizing:'保存しています',completed:'できあがり',failed:'編集できませんでした',material:'元素材を保存しました',synchronizing:'3本の音声を合わせています',awaiting_sync:'同期結果の確認待ちです'};
+function message(text='') { $('message').textContent = text; }
+function route() {
+  const view = ['editor','projects','analyze'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
+  document.querySelectorAll('[data-view]').forEach(el => { el.hidden = el.dataset.view !== view; });
+  document.querySelectorAll('.studio-nav a').forEach(a => { if (a.hash === '#' + view) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current'); });
+  document.title = ({home:'ホーム', editor:'編集する', projects:'作った動画', analyze:'動画を分析する'}[view]) + ' · L-Nzard Studio';
 }
-function session(data){csrf=data.csrf_token;maxBytes=data.max_upload_bytes;$('limit').textContent=`上限 ${(maxBytes/1024**3).toFixed(2)} GiB · MP4 / MOV`;signedIn(true);}
-async function refresh(){
-  if(!csrf || refreshing)return;refreshing=true;
-  try{
-    const [status,jobs]=await Promise.all([api('/mobile/api/status'),api('/mobile/api/jobs')]);
-    $('connection').textContent=status.worker_alive?'● Mac接続済み · 編集エンジン稼働中':'○ Mac接続済み · 編集エンジン停止中';
-    if(status.last_error)message(status.last_error);
-    // Keep existing players intact while polling so playback is not interrupted.
-    const signature=JSON.stringify(jobs);
-    if($('jobs').dataset.signature!==signature){
-      $('jobs').dataset.signature=signature;$('jobs').replaceChildren();
-      if(!jobs.length){const p=document.createElement('p');p.textContent='最初の動画をアップロードしましょう。';$('jobs').append(p);}
-      for(const job of jobs){
-        const card=document.createElement('article');card.className='job';
-        const title=document.createElement('h3');title.textContent=`EDIT / ${job.id.slice(0,8)}`;
-        const state=document.createElement('div');state.className='status';state.textContent=`${labels[job.status]||job.status} · ${job.stage}`;card.append(title,state);
-        if(job.error){const p=document.createElement('p');p.className='error';p.textContent=job.error;card.append(p);}
-        if(job.status==='completed'){
-          const v=document.createElement('video');v.controls=true;v.playsInline=true;v.preload='none';v.src=`/mobile/api/jobs/${job.id}/preview`;v.setAttribute('aria-label','完成動画プレビュー');
-          const a=document.createElement('a');a.className='download';a.href=`/mobile/api/jobs/${job.id}/download`;a.textContent='MP4をダウンロード';card.append(v,a);
+window.addEventListener('hashchange', () => { route(); window.scrollTo(0,0); }); route();
+function signedIn(value) {
+  loggedIn = value; $('login').hidden = value; $('workspace').hidden = !value;
+  if (!value) { api.clear(); uploadId = ''; $('start').hidden = true; $('jobs').replaceChildren(); $('reuse-jobs').replaceChildren(); $('jobs').dataset.signature = ''; }
+}
+api.onExpired(() => { if (activeUpload) activeUpload.abort(); signedIn(false); });
+function session(data) { maxBytes = data.max_upload_bytes; $('limit').textContent = `送れるサイズ：${(maxBytes / 1024**3).toFixed(2)} GiBまで（MP4 / MOV）`; signedIn(true); }
+function title(job) { const date = new Date(job.created_at); return `動画 ${job.id.slice(0,6)}${Number.isNaN(date.getTime()) ? '' : ' · ' + date.toLocaleString('ja-JP')}`; }
+function reuseList(jobs) {
+  $('reuse-jobs').replaceChildren();
+  const ready = jobs.filter(job => job.status === 'completed' && job.kind !== 'multicam');
+  if (!ready.length) { const p = document.createElement('p'); p.textContent = '使える元動画はまだありません。まず「1本で作る」から編集してください。'; $('reuse-jobs').append(p); }
+  ready.forEach(job => {
+    const card = document.createElement('article'); card.className = 'job';
+    const text = document.createElement('p'); text.textContent = title(job);
+    const button = document.createElement('button'); button.textContent = 'この元動画でもう一度作る'; button.disabled = reuseAttempts.has(job.id);
+    button.addEventListener('click', async () => {
+      if (reuseAttempts.has(job.id)) return;
+      if (!window.confirm('この元動画を、現在のMac設定でもう一度編集しますか？')) return;
+      reuseAttempts.add(job.id); button.disabled = true;
+      try { await api.reedit(job.id); message('編集を受け付けました。できあがり一覧で確認できます。'); location.hash = 'projects'; await refresh(); }
+      catch (error) { message(error.message + ' 登録結果は一覧で確認してください。自動で再登録はしません。'); }
+    });
+    card.append(text, button); $('reuse-jobs').append(card);
+  });
+}
+async function refresh() {
+  if (!loggedIn || refreshing) return; refreshing = true;
+  try {
+    const [status, allJobs] = await Promise.all([api.status(), api.jobs()]);
+    const jobs = allJobs.filter(job => job.status !== 'material');
+    if (!loggedIn) return;
+    $('connection').textContent = status.worker_alive ? '● Macにつながっています・編集できます' : '○ Macにつながっています・編集処理は停止中です';
+    $('project-count').textContent = `できあがり ${jobs.filter(j => j.status === 'completed').length} 本 →`;
+    if (status.last_error) message(status.last_error);
+    const signature = JSON.stringify(jobs);
+    if ($('jobs').dataset.signature !== signature) {
+      $('jobs').dataset.signature = signature; $('jobs').replaceChildren(); reuseList(jobs);
+      if (!jobs.length) { const p = document.createElement('p'); p.textContent = 'まだ動画がありません。「編集する」からはじめましょう。'; $('jobs').append(p); }
+      for (const job of jobs) {
+        const card = document.createElement('article'); card.className = 'job';
+        const h = document.createElement('h2'); h.textContent = (job.kind === 'multicam' ? '3本編集 · ' : '') + title(job);
+        const state = document.createElement('p'); state.className = 'status'; state.textContent = labels[job.status] || '状態を確認しています'; card.append(h,state);
+        if (job.error) { const detail = document.createElement('details'), summary = document.createElement('summary'), text = document.createElement('p'); summary.textContent = '詳しい状況を見る'; text.textContent = job.error; detail.append(summary,text); card.append(detail); }
+        if (job.kind === 'multicam') {
+          const syncButton = document.createElement('button'); syncButton.className = 'quiet'; syncButton.textContent = '同期の推定結果を確認';
+          const info = document.createElement('div');
+          syncButton.addEventListener('click', async () => {
+            syncButton.disabled = true;
+            try {
+              const result = await api.sync(job.id); info.replaceChildren();
+              for (const camera of result.cameras) {
+                const p = document.createElement('p'); p.className = 'note';
+                p.textContent = `${camera.id}：ずれ ${camera.offset_seconds.toFixed(3)}秒 / 相関 ${camera.confidence === null ? '基準カメラ' : camera.confidence.toFixed(3)} / 他候補 ${camera.competing_score === null ? 'なし' : camera.competing_score.toFixed(3)} / 丸め誤差 ${camera.quantization_error_ms.toFixed(2)}ms`;
+                info.append(p);
+              }
+              const warning = document.createElement('p'); warning.className = 'note'; warning.textContent = result.warnings.join(' '); info.append(warning);
+            } catch (error) { info.textContent = error.message; }
+            finally { syncButton.disabled = false; }
+          });
+          card.append(syncButton, info);
+        }
+        if (job.status === 'completed') {
+          const video = document.createElement('video'); video.controls = true; video.playsInline = true; video.preload = 'none'; video.src = api.preview(job.id); video.setAttribute('aria-label','できあがった動画');
+          const link = document.createElement('a'); link.className = 'download'; link.href = api.download(job.id); link.textContent = 'スマホに保存（MP4）'; card.append(video,link);
+          if (job.kind === 'multicam') { const xml = document.createElement('a'); xml.className = 'download'; xml.href = api.xml(job.id); xml.textContent = 'Premiere Pro用XMLを保存'; card.append(xml); }
         }
         $('jobs').append(card);
       }
     }
-  }catch(error){$('connection').textContent='○ 接続を確認してください';message(error.message);}finally{refreshing=false;}
+  } catch (error) { $('connection').textContent = '○ 接続を確認してください'; message(error.message); }
+  finally { refreshing = false; }
 }
-$('login-form').addEventListener('submit',async event=>{
-  event.preventDefault();const input=$('token');const token=input.value;input.value='';message();
-  try{session(await api('/mobile/api/login',{method:'POST',headers:{'Content-Type':'application/json','X-LNzard-Login':'1'},body:JSON.stringify({token})}));await refresh();}catch(error){message(error.message);}
+document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', () => {
+  mode = button.dataset.mode;
+  document.querySelectorAll('[data-mode]').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.mode === mode)));
+  $('upload-panel').hidden = !['one','usual'].includes(mode); $('reuse-panel').hidden = mode !== 'reuse'; $('multicam-panel').hidden = mode !== 'three';
+  $('mode-title').textContent = mode === 'usual' ? 'いつもの設定で、動画を1本編集' : '動画を1本選ぶ';
+  $('mode-note').textContent = mode === 'usual' ? 'Macで保存済みの長さ・音楽設定を使います。専用テンプレートの切り替えは準備中です。' : '現在Macに保存されている設定で編集します。';
+}));
+$('login-form').addEventListener('submit', async event => {
+  event.preventDefault(); const token = $('token').value; $('token').value = ''; message();
+  try { session(await api.login(token)); await refresh(); } catch (error) { message(error.message); }
 });
-$('file').addEventListener('change',()=>{uploadId='';$('start').hidden=true;const f=$('file').files[0];$('selected').textContent=f?f.name:'動画はまだ選択されていません';$('upload').disabled=!f || !!activeUpload;});
-$('upload').addEventListener('click',()=>{
-  const file=$('file').files[0];if(!file || activeUpload)return;message();
-  if(file.size>maxBytes){message('ファイルサイズが上限を超えています');return;}
-  if(!/\.(mp4|mov)$/i.test(file.name)){message('MP4/MOVを選択してください');return;}
-  const xhr=activeUpload=new XMLHttpRequest();$('upload').disabled=true;$('file').disabled=true;$('progress').hidden=false;$('progress').value=0;
-  xhr.open('POST','/mobile/api/uploads');xhr.setRequestHeader('X-LNzard-Token',csrf);xhr.setRequestHeader('X-Upload-Name',encodeURIComponent(file.name));xhr.setRequestHeader('Content-Type',file.type || 'application/octet-stream');
-  xhr.upload.onprogress=e=>{if(e.lengthComputable)$('progress').value=e.loaded/e.total*100;};
-  xhr.onload=()=>{try{const data=JSON.parse(xhr.responseText);if(xhr.status!==201)throw new Error(data.detail || 'アップロードに失敗しました');uploadId=data.upload_id;$('start').hidden=false;message('送信完了。AI編集を開始できます。');}catch(error){if(xhr.status===401)signedIn(false);message(error.message);}};
-  xhr.onerror=()=>message('接続が切れました。再送信してください');xhr.onloadend=()=>{activeUpload=null;$('upload').disabled=false;$('file').disabled=false;$('progress').hidden=true;};xhr.send(file);
+$('file').addEventListener('change', () => { uploadId = ''; $('start').hidden = true; const f = $('file').files[0]; $('selected').textContent = f ? f.name : '動画はまだ選択されていません'; $('upload').disabled = !f || !!activeUpload; });
+$('upload').addEventListener('click', async () => {
+  const file = $('file').files[0]; if (!file || activeUpload || multicamBusy) return; message();
+  if (file.size > maxBytes) { message('送れるサイズを超えています。短い動画を選んでください。'); return; }
+  if (!/\.(mp4|mov)$/i.test(file.name)) { message('MP4かMOVの動画を選んでください。'); return; }
+  $('upload').disabled = true; $('file').disabled = true; $('progress').hidden = false; $('progress').value = 0;
+  activeUpload = api.upload(file, percent => { $('progress').value = percent; });
+  try { const data = await activeUpload.promise; if (!loggedIn) return; uploadId = data.upload_id; $('start').hidden = false; message('送信できました。「編集をはじめる」を押してください。'); }
+  catch (error) { message(error.message); }
+  finally { activeUpload = null; $('upload').disabled = !loggedIn || !$('file').files[0]; $('file').disabled = false; $('progress').hidden = true; }
 });
-$('start').addEventListener('click',async()=>{if(!uploadId)return;$('start').disabled=true;try{await api(`/mobile/api/uploads/${uploadId}/jobs`,{method:'POST'});$('start').hidden=true;message('編集を登録しました。Macで順番に処理します。');await refresh();}catch(error){message(error.message);}finally{$('start').disabled=false;}});
-$('refresh').addEventListener('click',refresh);
-$('logout').addEventListener('click',async()=>{try{if(activeUpload)activeUpload.abort();await api('/mobile/api/logout',{method:'POST'});signedIn(false);$('jobs').dataset.signature='';uploadId='';$('start').hidden=true;message('ログアウトしました');}catch(error){message(error.message);}});
-(async()=>{try{session(await api('/mobile/api/session'));await refresh();}catch{$('connection').textContent='● Macに接続 · ログイン待ち';}})();
-setInterval(refresh,5000);
-if('serviceWorker' in navigator && window.isSecureContext)navigator.serviceWorker.register('/mobile/sw.js',{scope:'/mobile/'}).catch(()=>{});
+$('start').addEventListener('click', async () => {
+  if (!uploadId || registering || multicamBusy) return; registering = true; $('start').disabled = true;
+  try { await api.register(uploadId); uploadId = ''; $('start').hidden = true; message('編集を受け付けました。Macで順番に作ります。'); location.hash = 'projects'; await refresh(); }
+  catch (error) { message(error.message); }
+  finally { registering = false; $('start').disabled = false; }
+});
+
+function multicamReady() {
+  $('multicam-start').disabled = multicamBusy || multicamSubmitted || !!activeUpload || !$('simultaneous').checked || !['cam1','cam2','cam3'].every(id => $(id).files[0]);
+}
+['cam1','cam2','cam3'].forEach((id, index) => $(id).addEventListener('change', () => { cameraUploads[index] = ''; multicamSubmitted = false; multicamReady(); }));
+$('simultaneous').addEventListener('change', multicamReady);
+$('multicam-start').addEventListener('click', async () => {
+  if (multicamBusy || multicamSubmitted || activeUpload || !$('simultaneous').checked) return;
+  const files = ['cam1','cam2','cam3'].map(id => $(id).files[0]);
+  if (files.some(file => !file)) return;
+  if (files.some(file => file.size > maxBytes || !/\.(mp4|mov)$/i.test(file.name))) { message('3本とも上限以内のMP4/MOVを選んでください。'); return; }
+  multicamBusy = true; multicamReady(); message(); $('multicam-progress').hidden = false;
+  ['file','cam1','cam2','cam3','simultaneous'].forEach(id => { $(id).disabled = true; });
+  document.querySelectorAll('[data-mode]').forEach(button => { button.disabled = true; });
+  try {
+    for (let i = 0; i < 3; i++) {
+      if (cameraUploads[i]) continue;
+      $('multicam-status').textContent = `CAM ${i + 1}を送っています（${i + 1}/3）`;
+      activeUpload = api.upload(files[i], percent => { $('multicam-progress').value = (i + percent / 100) / 3 * 100; });
+      const uploaded = await activeUpload.promise; activeUpload = null;
+      if (!loggedIn) return;
+      cameraUploads[i] = uploaded.upload_id;
+    }
+    $('multicam-status').textContent = '3本の編集を登録しています…';
+    await api.multicam(cameraUploads);
+    multicamSubmitted = true; $('multicam-status').textContent = '登録しました。同期が不確かな場合は停止し、理由を表示します。';
+    message('3本編集を受け付けました。Macで同期・編集・書き出しを行います。'); location.hash = 'projects'; await refresh();
+  } catch (error) { message(error.message + ' 一覧で登録結果を確認してください。自動で再送しません。'); $('multicam-status').textContent = '処理を続けられませんでした。表示された理由を確認してください。'; }
+  finally {
+    activeUpload = null; multicamBusy = false; $('multicam-progress').hidden = true;
+    ['file','cam1','cam2','cam3','simultaneous'].forEach(id => { $(id).disabled = false; });
+    document.querySelectorAll('[data-mode]').forEach(button => { button.disabled = false; }); multicamReady();
+  }
+});
+
+$('refresh').addEventListener('click', refresh);
+$('logout').addEventListener('click', async () => {
+  try { if (activeUpload) activeUpload.abort(); await api.logout(); signedIn(false); $('file').value = ''; $('selected').textContent = '動画はまだ選択されていません'; $('upload').disabled = true; reuseAttempts.clear(); cameraUploads = ['', '', '']; multicamSubmitted = false; ['cam1','cam2','cam3'].forEach(id => { $(id).value = ''; }); $('simultaneous').checked = false; multicamReady(); message('ログアウトしました。'); }
+  catch (error) { message(error.message); }
+});
+(async () => { try { session(await api.restore()); await refresh(); } catch { $('connection').textContent = '● ログインしてください'; } })();
+setInterval(refresh, 5000);
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/mobile/sw.js', {scope:'/mobile/'}).catch(() => {});

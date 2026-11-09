@@ -22,7 +22,9 @@ jobs:
           if ! brew list --versions ffmpeg >/dev/null 2>&1; then
             brew install ffmpeg
           fi
-      - run: python -m pip install -e ".[test]"
+      - run: python -m pip install -e ".[test,browser-test]"
+      - name: Install Chromium for headless browser tests
+        run: python -m playwright install --with-deps --only-shell chromium
       - name: Verify test dependencies and FCP7 plugin discovery
         run: |
           python -m pip check
