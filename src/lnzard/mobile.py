@@ -17,6 +17,7 @@ import tempfile
 import time
 from urllib.parse import unquote, urlsplit
 import uuid
+from typing import Literal
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
@@ -334,7 +335,7 @@ class Mobile:
                 result.append({'id':job['id'], 'kind':'multicam', 'name':'同期済み3カメラ '+job['id'][:6]})
         return result
 
-    def register_saved(self, value):
+    def resolve_saved(self, value):
         from .ingest import digest
         try:
             original = self.engine.store.get(value.material_id)
@@ -359,6 +360,11 @@ class Mobile:
             path = Path(row['local_path'])
             if path.is_symlink() or not path.is_file() or path.resolve().parent != self.engine.config.vault.resolve() or digest(path) != row['sha256']:
                 raise HTTPException(409, '保存した元動画が変更されています。編集を停止しました')
+        return original, sources
+
+    def register_saved(self, value):
+        original, sources = self.resolve_saved(value)
+        group = original['settings'].get('multicam')
         template = self.templates.get(value.template_id) if value.template_id else None
         identity = 'saved-unused:' + hashlib.sha256(json.dumps([value.request_id,value.material_id,value.template_id]).encode()).hexdigest()
         if group:
@@ -371,12 +377,53 @@ class Mobile:
         return job
 
 
+    def create_batch(self, value):
+        request = value.model_dump()
+        existing = self.engine.store.batch_by_request(value.request_id)
+        if existing:
+            if existing['request'] != request:
+                raise HTTPException(409, '同じ一括生成の識別子で条件を変更できません。新しく開始してください')
+            return existing
+        original, sources = self.resolve_saved(value)
+        group = original['settings'].get('multicam')
+        settings = {**self.engine.store.settings(), 'seconds':value.seconds, 'bgm':value.music, 'reuse_mode':'unused_only'}
+        from .pipeline_config import validate_settings
+        validate_settings(settings)
+        if value.template_id:
+            settings['fixed_template'] = self.templates.get(value.template_id)
+        if value.music:
+            path = self.engine.config.music / value.music
+            if path.is_symlink() or not path.is_file() or path.resolve().parent != self.engine.config.music.resolve():
+                raise HTTPException(409, 'MUSICフォルダに指定した音楽がありません')
+            from .ingest import digest, fingerprint
+            before = fingerprint(path)
+            settings['batch_music_sha256'] = digest(path)
+            if fingerprint(path) != before:
+                raise HTTPException(409, '音楽を書き込み中です。完了後に登録してください')
+        if group:
+            settings['multicam'] = {'source_ids':sources, 'master':0, 'offsets':None,
+                'external_start':value.music_start_seconds if value.music else None, 'mobile_auto':True}
+            settings['multicam_approved'] = False
+        elif value.music_start_seconds != 0:
+            raise HTTPException(422, '1本編集の音楽開始位置は先頭のみです')
+        result = self.engine.store.create_batch(sources, settings, request, value.count)
+        self.engine.changed.set()
+        return result
+
+
 class SavedEdit(BaseModel):
     model_config = ConfigDict(extra='forbid')
     material_id: str = Field(pattern=r'^[a-f0-9]{32}$')
     request_id: str = Field(pattern=r'^[a-f0-9]{32}$')
     template_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
     simultaneous: StrictBool = False
+
+
+class BatchEdit(SavedEdit):
+    count: int = Field(default=10, strict=True, ge=1, le=50)
+    seconds: Literal[15,30,45,60,75,90] = 15
+    music: str | None = Field(default=None, max_length=255)
+    music_start_seconds: float = Field(default=0, ge=0, le=86400, allow_inf_nan=False)
 
 
 class MulticamUploads(BaseModel):
@@ -487,6 +534,33 @@ def install_mobile(app, engine, options):
             raise HTTPException(422, '保存素材と編集の識別子を確認してください') from None
         return mobile_job(await run_in_threadpool(mobile.register_saved, value))
 
+    @app.get('/mobile/api/music')
+    def music():
+        folder = engine.config.music
+        if folder.is_symlink() or not folder.is_dir():
+            return []
+        return sorted(p.name for p in folder.iterdir() if p.is_file() and not p.is_symlink() and p.suffix.lower() in ('.mp3','.wav'))
+
+    @app.get('/mobile/api/batches')
+    def batches():
+        return engine.store.batches()
+
+    @app.post('/mobile/api/batches', status_code=201)
+    async def create_batch(request: Request):
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 4096:
+                raise HTTPException(413, '一括生成の要求が大きすぎます')
+        try:
+            value = BatchEdit.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422, '保存素材・本数（1〜50）・尺・音楽の指定を確認してください') from None
+        try:
+            return await run_in_threadpool(mobile.create_batch, value)
+        except OSError as exc:
+            raise HTTPException(507 if exc.errno in (errno.ENOSPC,errno.EDQUOT) else 503, '保存容量とローカル素材を確認してください') from exc
+
     @app.get('/mobile/api/templates')
     def templates():
         return mobile.templates.list()
@@ -582,4 +656,5 @@ def install_mobile(app, engine, options):
 def mobile_job(job):
     return {**{k: job[k] for k in ('id', 'status', 'stage', 'error', 'created_at')},
             'kind': 'multicam' if job['settings'].get('multicam') else 'single',
+            **({'batch': {k:job['settings'][k] for k in ('batch_id','batch_index','batch_count')}} if job['settings'].get('batch_id') else {}),
             **({'template': {k: job['settings']['fixed_template'].get(k) for k in ('id', 'name', 'version', 'source_job_id')}} if job['settings'].get('fixed_template') else {})}

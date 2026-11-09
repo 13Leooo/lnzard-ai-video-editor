@@ -44,7 +44,7 @@ def load_music_analysis(filename, music):
         return empty, [f"音楽解析読込失敗。定間隔カットへフォールバック: {exc}"]
 
 
-def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, allow_silent=False, rights=None, reuse_mode="prefer_unused", history_db=None, editing_style=None, fixed_template=None, usage_snapshot=None):
+def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, allow_silent=False, rights=None, reuse_mode="prefer_unused", history_db=None, editing_style=None, fixed_template=None, usage_snapshot=None, output_seconds=None):
     style_fields = None
     if fixed_template is not None:
         from .templates import validate_template
@@ -56,6 +56,8 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
         from .viral import validate_style
         style_fields = validate_style(editing_style)
         seconds = style_fields["seconds"]
+    if output_seconds is not None:
+        seconds = output_seconds
     if reuse_mode not in REUSE_MODES:
         raise ValueError("未対応のSMART REUSEモードです")
     history_db = Path(history_db).expanduser().resolve() if history_db is not None else default_history_path()

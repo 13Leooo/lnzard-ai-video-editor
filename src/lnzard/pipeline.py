@@ -233,6 +233,8 @@ class Pipeline:
             path = Path(data["path"])
             if path.resolve().parent != self.config.music_vault.resolve() or path.is_symlink() or digest(path) != data["sha256"]:
                 raise ValueError("保存済みBGMが変更されています")
+            if job['settings'].get('batch_music_sha256') and data['sha256'] != job['settings']['batch_music_sha256']:
+                raise ValueError('一括生成の音楽が登録時から変更されています')
             return path
         source = self.config.music / bgm
         if source.is_symlink() or not source.is_file() or source.resolve().parent != self.config.music.resolve():
@@ -241,6 +243,8 @@ class Pipeline:
             raise NotReady("BGMの書き込み完了を待っています")
         self.ensure_space(source.stat().st_size * 3)
         sha = digest(source)
+        if job['settings'].get('batch_music_sha256') and sha != job['settings']['batch_music_sha256']:
+            raise ValueError('一括生成の音楽が登録時から変更されています')
         target = self.config.music_vault / (sha + source.suffix.lower())
         temporary = directory / "tmp" / ("music-" + uuid.uuid4().hex)
         temporary.mkdir(parents=True)
@@ -248,8 +252,8 @@ class Pipeline:
         save_report({"path": str(target), "sha256": sha}, checkpoint)
         return target
 
-    def fail(self, key, stage, error):
-        self.store.change(key, status="failed", stage=stage, error=error)
+    def fail(self, key, stage, error, *, stop_batch=False):
+        self.store.change(key, status="failed", stage=stage, error=error, stop_batch=stop_batch)
         self.log.error("job=%s stage=%s %s", key, stage, error)
         try:
             self.config.check_drive()
@@ -344,11 +348,13 @@ class Pipeline:
                                               external=music if job['settings'].get('bgm') else None,
                                               external_start_seconds=multicam.get('external_start'), analysis_file=analysis_path,
                                               rights=job['settings'].get('rights'), reuse_mode=job['settings']['reuse_mode'], history_db=self.config.history_db,
-                                              fixed_template=job['settings'].get('fixed_template'), usage_snapshot=usage)
+                                              fixed_template=job['settings'].get('fixed_template'), usage_snapshot=usage,
+                                              output_seconds=job['settings']['seconds'] if job['settings'].get('batch_id') else None)
                 else:
                     plan = build_plan([source], analysis_path, music_source=music, seconds=job["settings"]["seconds"], allow_silent=True,
                                       rights=job["settings"].get("rights"), reuse_mode=job["settings"]["reuse_mode"], history_db=self.config.history_db,
-                                      fixed_template=job["settings"].get("fixed_template"), usage_snapshot=usage)
+                                      fixed_template=job["settings"].get("fixed_template"), usage_snapshot=usage,
+                                      output_seconds=job["settings"]["seconds"] if job["settings"].get("batch_id") else None)
                 if multicam:
                     plan['multicam']['sync_sha256'] = digest(sync_path)
                 save_report(plan, plan_path)
@@ -426,7 +432,7 @@ class Pipeline:
             self.store.change(key, status="waiting", stage="waiting_bgm", error=str(exc))
         except Exception as exc:
             self.log.exception("job=%s stage=%s", key, stage)
-            self.fail(key, stage, str(exc))
+            self.fail(key, stage, str(exc), stop_batch=bool(job["settings"].get("batch_id")) and (stage not in ("editing", "xml") or isinstance(exc, OSError)))
 
     def artifacts(self, key):
         folder = self.jobdir(key)

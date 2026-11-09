@@ -1,6 +1,6 @@
 # SMART REUSE：保存素材と未使用区間
 
-`feature/fixed-edit-templates` を基点とした、スマホ向けの保存素材再利用です。従来の素材保管庫・ジョブ管理・SMART REUSE履歴・固定テンプレートを使用します。一括生成は追加しません。
+`feature/fixed-edit-templates` を基点とした、スマホ向けの保存素材再利用です。従来の素材保管庫・ジョブ管理・SMART REUSE履歴・固定テンプレートを使用します。この保存素材選択を利用した一括生成は [まとめて動画を作る](batch-generation.md) を参照してください。
 
 ## 日本語スマホUI
 

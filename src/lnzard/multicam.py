@@ -116,10 +116,12 @@ def synchronize(paths, manual_offsets=None, *, work_dir=None):
 
 
 def build_multicam_plan(sync, *, seconds=30, master=0, external=None, external_start_seconds=None,
-                        analysis_file=None, history_db=None, reuse_mode='prefer_unused', rights=None, visual_analyzer=None, fixed_template=None, usage_snapshot=None):
+                        analysis_file=None, history_db=None, reuse_mode='prefer_unused', rights=None, visual_analyzer=None, fixed_template=None, usage_snapshot=None, output_seconds=None):
     if fixed_template is not None:
         from .templates import validate_template
         seconds = validate_template(fixed_template)['seconds']
+    if output_seconds is not None:
+        seconds = output_seconds
     if seconds not in MODES or reuse_mode not in REUSE_MODES:
         raise ValueError('編集尺またはSMART REUSEモードが不正です')
     cameras = sync['cameras']

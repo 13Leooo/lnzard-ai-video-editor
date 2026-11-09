@@ -1,7 +1,7 @@
 'use strict';
 let token='', allJobs=[], savedSettings={rights:{}}, materialKey='';
 const $=id=>document.getElementById(id);
-const labels={waiting:'処理待ち',awaiting_sync:'同期結果の確認待ち',analyzing:'解析中',editing:'編集中',rendered:'XML生成中',exporting:'OUTPUTへ転送中',finalizing:'履歴確定中',completed:'完成（ローカル転送済み）',failed:'失敗'};
+const labels={stopped:'一括生成の後続を停止',waiting:'処理待ち',awaiting_sync:'同期結果の確認待ち',analyzing:'解析中',editing:'編集中',rendered:'XML生成中',exporting:'OUTPUTへ転送中',finalizing:'履歴確定中',completed:'完成（ローカル転送済み）',failed:'失敗'};
 async function api(path,method='GET',body){const response=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json','X-LNzard-Token':token},body:body===undefined?undefined:JSON.stringify(body)});let data;try{data=await response.json()}catch{throw new Error('サーバー応答を確認できません')}if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;}
 function toast(message){$('toast').textContent=message;$('toast').style.display='block';setTimeout(()=>{$('toast').style.display='none'},5000)}
 function element(tag,text,className){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;}

@@ -1,5 +1,7 @@
 # L-Nzard AI VIDEO EDITOR
 
+スマホから10本以上を逐次生成する手順・部分失敗の扱いは [まとめて動画を作る](docs/batch-generation.md) を参照してください。
+
 保存素材の選択と、同じ実時間帯の別アングルも避けるスマホ向けSMART REUSEは [操作・履歴・制約](docs/smart-reuse.md) を参照してください。
 
 名前付き固定編集テンプレートの保存・版選択・1本／3本編集への適用は [固定テンプレートV1](docs/fixed-edit-templates.md) を参照してください。ズーム・テロップ・ドロップ映像演出は未対応です。

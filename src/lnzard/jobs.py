@@ -32,6 +32,8 @@ class JobStore:
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
                 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, job_id TEXT, status TEXT, detail TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+                CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, request_key TEXT UNIQUE NOT NULL, config TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+                CREATE TABLE IF NOT EXISTS batch_items (batch_id TEXT NOT NULL REFERENCES batches(id), position INTEGER NOT NULL, job_id TEXT UNIQUE NOT NULL REFERENCES jobs(id), PRIMARY KEY(batch_id,position));
                 PRAGMA user_version=1;
                 COMMIT;
             """)
@@ -93,10 +95,15 @@ class JobStore:
         with self.db() as db:
             return [self.decode(row) for row in db.execute("SELECT * FROM jobs ORDER BY created_at DESC,rowid DESC")]
 
-    def change(self, key, *, status, stage=None, error=None, output=None):
+    def change(self, key, *, status, stage=None, error=None, output=None, stop_batch=False):
         with self.db() as db:
             db.execute("UPDATE jobs SET status=?, stage=?, error=?, output_path=COALESCE(?,output_path), sync_status=CASE WHEN ? IN ('completed','finalizing') THEN 'local_copy_complete_remote_unverified' ELSE sync_status END, updated_at=CURRENT_TIMESTAMP WHERE id=?", (status, stage or status, error, str(output) if output else None, status, key))
             db.execute("INSERT INTO events(job_id,status,detail) VALUES (?,?,?)", (key, status, error or stage or status))
+            if stop_batch:
+                item = db.execute('SELECT batch_id,position FROM batch_items WHERE job_id=?', (key,)).fetchone()
+                if item:
+                    db.execute("UPDATE jobs SET status='stopped',stage='stopped',error=?,updated_at=CURRENT_TIMESTAMP WHERE status='waiting' AND id IN (SELECT job_id FROM batch_items WHERE batch_id=? AND position>?)",
+                        ('一括生成を停止しました：'+str(error),item['batch_id'],item['position']))
 
     def ingested(self, key, path):
         with self.db() as db:
@@ -105,7 +112,10 @@ class JobStore:
     def claim(self):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT id FROM jobs WHERE status='waiting' AND local_path IS NOT NULL ORDER BY rowid LIMIT 1").fetchone()
+            row = db.execute("""SELECT j.id FROM jobs j WHERE j.status='waiting' AND j.local_path IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM batch_items item JOIN batch_items earlier ON earlier.batch_id=item.batch_id AND earlier.position<item.position
+                    JOIN jobs previous ON previous.id=earlier.job_id WHERE item.job_id=j.id AND previous.status NOT IN ('completed','failed','stopped'))
+                ORDER BY j.rowid LIMIT 1""").fetchone()
             if not row:
                 return None
             db.execute("UPDATE jobs SET status='analyzing',stage='analyzing',attempt=attempt+1,error=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?", (row[0],))
@@ -176,3 +186,54 @@ class JobStore:
             settings = {**row['settings'], 'multicam_approved': True, 'multicam_sync_sha256': sync_sha256}
             db.execute("UPDATE jobs SET settings=?,status='waiting',stage='approved' WHERE id=?", (json.dumps(settings), key))
         return self.get(key)
+
+
+    def batch_by_request(self, request_key):
+        with self.db() as db:
+            row = db.execute('SELECT id FROM batches WHERE request_key=?', (request_key,)).fetchone()
+        return self.batch(row[0]) if row else None
+
+    def create_batch(self, source_ids, settings, request, count):
+        rows = [self.get(key) for key in source_ids]
+        if len(rows) not in (1,3) or any(not row['local_path'] or row['settings'].get('multicam') for row in rows):
+            raise ValueError('保存済みの1本素材または同期済み3本を選んでください')
+        if len({row['sha256'] for row in rows}) != len(rows) or type(count) is not int or not 1 <= count <= 50:
+            raise ValueError('素材の重複または生成本数が不正です')
+        validate_settings({k:v for k,v in settings.items() if k not in ('fixed_template','batch_music_sha256','multicam','multicam_approved')})
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            existing = db.execute('SELECT id,config FROM batches WHERE request_key=?', (request['request_id'],)).fetchone()
+            if existing:
+                if json.loads(existing['config'])['request'] != request:
+                    raise ValueError('同じ一括生成の識別子で条件を変更できません。新しく開始してください')
+                batch_id = existing['id']
+            else:
+                batch_id = uuid.uuid4().hex
+                db.execute('INSERT INTO batches(id,request_key,config) VALUES (?,?,?)', (batch_id,request['request_id'],json.dumps({'request':request},ensure_ascii=False)))
+                first = rows[0]
+                for position in range(1,count+1):
+                    key = uuid.uuid4().hex
+                    frozen = {**settings, 'batch_id':batch_id, 'batch_index':position, 'batch_count':count}
+                    db.execute('INSERT INTO jobs(id,auto_key,sha256,source_path,local_path,parent_id,status,settings) VALUES (?,?,?,?,?,?,?,?)',
+                        (key,'batch:'+batch_id+':'+str(position),first['sha256'],first['source_path'],first['local_path'],first['id'],'waiting',json.dumps(frozen,ensure_ascii=False)))
+                    db.execute('INSERT INTO batch_items VALUES (?,?,?)', (batch_id,position,key))
+        return self.batch(batch_id)
+
+    def batch(self, key):
+        with self.db() as db:
+            row = db.execute('SELECT * FROM batches WHERE id=?', (key,)).fetchone()
+            if row is None:
+                raise KeyError('一括生成が見つかりません')
+            items = [dict(r) for r in db.execute('SELECT j.id,j.status,j.stage,j.error,bi.position FROM batch_items bi JOIN jobs j ON j.id=bi.job_id WHERE bi.batch_id=? ORDER BY bi.position', (key,))]
+        completed = sum(j['status']=='completed' for j in items)
+        failed = sum(j['status']=='failed' for j in items)
+        stopped = sum(j['status']=='stopped' for j in items)
+        pending = len(items)-completed-failed-stopped
+        return {'id':row['id'], 'created_at':row['created_at'], 'request':json.loads(row['config'])['request'],
+                'total':len(items), 'completed':completed, 'failed':failed, 'stopped':stopped, 'pending':pending,
+                'status':'processing' if pending else 'completed' if not failed and not stopped else 'completed_with_errors', 'items':items}
+
+    def batches(self):
+        with self.db() as db:
+            keys = [r[0] for r in db.execute('SELECT id FROM batches ORDER BY rowid DESC')]
+        return [self.batch(key) for key in keys]

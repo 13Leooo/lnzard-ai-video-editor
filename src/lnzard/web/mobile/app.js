@@ -4,7 +4,8 @@ let loggedIn = false, maxBytes = 0, uploadId = '', activeUpload = null, refreshi
 let registering = false, mode = 'one', multicamBusy = false, multicamSubmitted = false;
 let cameraUploads = ['', '', ''];
 let savedMaterials = [], savedIntent = '', savedSubmitted = false;
-const labels = {waiting:'順番を待っています',analyzing:'動画と音楽を確認しています',editing:'編集中です',rendered:'仕上げています',exporting:'編集データを作っています',finalizing:'保存しています',completed:'できあがり',failed:'編集できませんでした',material:'元素材を保存しました',synchronizing:'3本の音声を合わせています',awaiting_sync:'同期結果の確認待ちです'};
+let batchMaterials = [], batchIntent = '', batchBusy = false, batchSubmitted = false, batchOpened = false;
+const labels = {stopped:'安全のため後続を停止しました',waiting:'順番を待っています',analyzing:'動画と音楽を確認しています',editing:'編集中です',rendered:'仕上げています',exporting:'編集データを作っています',finalizing:'保存しています',completed:'できあがり',failed:'編集できませんでした',material:'元素材を保存しました',synchronizing:'3本の音声を合わせています',awaiting_sync:'同期結果の確認待ちです'};
 function message(text='') { $('message').textContent = text; }
 function route() {
   const view = ['editor','projects','analyze'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
@@ -15,7 +16,7 @@ function route() {
 window.addEventListener('hashchange', () => { route(); window.scrollTo(0,0); }); route();
 function signedIn(value) {
   loggedIn = value; $('login').hidden = value; $('workspace').hidden = !value;
-  if (!value) { savedTemplates = []; $('template-select').replaceChildren(new Option('使わない（これまでの編集）', '')); api.clear(); uploadId = ''; $('start').hidden = true; $('jobs').replaceChildren(); $('saved-material').replaceChildren(new Option('素材を読み込んでください', '')); savedMaterials = []; savedIntent = ''; savedSubmitted = false; $('jobs').dataset.signature = ''; }
+  if (!value) { batchOpened = false; batchMaterials = []; batchIntent = ''; batchSubmitted = false; $('batch-history').replaceChildren(); $('batch-history').dataset.signature = ''; $('batch-panel').hidden = true; savedTemplates = []; $('template-select').replaceChildren(new Option('使わない（これまでの編集）', '')); api.clear(); uploadId = ''; $('start').hidden = true; $('jobs').replaceChildren(); $('saved-material').replaceChildren(new Option('素材を読み込んでください', '')); savedMaterials = []; savedIntent = ''; savedSubmitted = false; $('jobs').dataset.signature = ''; }
 }
 api.onExpired(() => { if (activeUpload) activeUpload.abort(); signedIn(false); });
 function session(data) { maxBytes = data.max_upload_bytes; $('limit').textContent = `送れるサイズ：${(maxBytes / 1024**3).toFixed(2)} GiBまで（MP4 / MOV）`; signedIn(true); }
@@ -77,12 +78,65 @@ $('saved-start').addEventListener('click', async () => {
   catch (error) { message(error.message + ' 一覧で結果を確認してください。自動では再登録しません。'); }
   finally { registering = false; $('template-select').disabled = false; $('saved-material').disabled = false; savedReady(); }
 });
+function batchControls() {
+  const item = batchMaterials.find(m => m.id === $('batch-material').value);
+  $('batch-sync-label').hidden = !item || item.kind !== 'multicam';
+  $('batch-music-start').disabled = !item || item.kind !== 'multicam' || !$('batch-music').value;
+  $('batch-submit').disabled = batchBusy || batchSubmitted || !item || (item.kind === 'multicam' && !$('batch-sync').checked);
+}
+function showBatches(batches) {
+  const signature = JSON.stringify(batches); if ($('batch-history').dataset.signature === signature) return; $('batch-history').dataset.signature = signature;
+  $('batch-history').replaceChildren();
+  for (const batch of batches) {
+    const card = document.createElement('article'); card.className = 'job';
+    const title = document.createElement('h2'); title.textContent = `まとめて生成 ${batch.id.slice(0,6)}：完了 ${batch.completed}/${batch.total}本・失敗 ${batch.failed}本・停止 ${batch.stopped}本・待機/処理中 ${batch.pending}本`;
+    const details = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = '各動画の結果・失敗理由'; details.append(summary);
+    for (const item of batch.items) {
+      const row = document.createElement('p'); row.textContent = `${item.position}本目：${labels[item.status] || '状態を確認中'}${item.error ? '：'+item.error : ''}`; details.append(row);
+      if (item.status === 'completed') {
+        for (const [label,url] of [['MP4を保存',api.download(item.id)],['Premiere XMLを保存',api.xml(item.id)]]) { const a = document.createElement('a'); a.className = 'download'; a.textContent = `${item.position}本目 ${label}`; a.href = url; details.append(a); }
+      }
+    }
+    card.append(title,details); $('batch-history').append(card);
+  }
+}
+$('batch-open').addEventListener('click', async () => {
+  $('batch-panel').hidden = false; batchOpened = true; $('batch-open').disabled = true;
+  try {
+    const [materials,templates,music,batches] = await Promise.all([api.materials(),api.templates(),api.music(),api.batches()]);
+    if (!loggedIn) return; batchMaterials = materials;
+    $('batch-material').replaceChildren(new Option(materials.length ? '使う保存素材を選ぶ' : '保存素材がありません',''));
+    for (const item of materials) $('batch-material').append(new Option(`${item.kind === 'multicam' ? '3カメラ' : '1本'}：${item.name}`,item.id));
+    $('batch-template').replaceChildren(new Option('使わない（通常のカット）',''));
+    for (const template of templates) $('batch-template').append(new Option(`${template.name} / v${template.version}`,template.id));
+    $('batch-music').replaceChildren(new Option('素材の音声（3カメラはCAM1）',''));
+    for (const name of music) $('batch-music').append(new Option(name,name));
+    showBatches(batches); batchControls();
+  } catch (error) { $('batch-message').textContent = error.message; }
+  finally { $('batch-open').disabled = false; }
+});
+$('batch-form').addEventListener('change', () => { if (!batchBusy) { batchIntent = ''; batchSubmitted = false; batchControls(); } });
+$('batch-form').addEventListener('submit', async event => {
+  event.preventDefault(); if (batchBusy || batchSubmitted) return;
+  const item = batchMaterials.find(m => m.id === $('batch-material').value);
+  if (!item || (item.kind === 'multicam' && !$('batch-sync').checked)) return;
+  const count = Number($('batch-count').value), seconds = Number($('batch-seconds').value);
+  if (!Number.isInteger(count) || count < 1 || count > 50) { $('batch-message').textContent = '本数は1〜50の整数で指定してください'; return; }
+  if (!window.confirm(`${seconds}秒の動画を${count}本、未使用区間で順番に生成します。開始しますか？`)) return;
+  if (!batchIntent) batchIntent = crypto.randomUUID().replaceAll('-','');
+  const data = {material_id:item.id,request_id:batchIntent,count,seconds,music:$('batch-music').value || null,music_start_seconds:!$('batch-music-start').disabled ? Number($('batch-music-start').value) : 0,simultaneous:item.kind === 'multicam',template_id:$('batch-template').value || null};
+  batchBusy = true; $('batch-fields').disabled = true; batchControls();
+  try { const result = await api.createBatch(data); if (!loggedIn) return; batchSubmitted = true; $('batch-message').textContent = `${result.total}本を登録しました。処理状況は完成一覧で確認できます。`; showBatches([result]); location.hash = 'projects'; await refresh(); }
+  catch (error) { $('batch-message').textContent = error.message + ' 自動では再送しません。一覧で登録結果を確認してください。'; }
+  finally { batchBusy = false; $('batch-fields').disabled = false; batchControls(); }
+});
 async function refresh() {
   if (!loggedIn || refreshing) return; refreshing = true;
   try {
     const [status, allJobs] = await Promise.all([api.status(), api.jobs()]);
     const jobs = allJobs.filter(job => job.status !== 'material');
     if (!loggedIn) return;
+    if (batchOpened || jobs.some(job => job.batch)) { const batches = await api.batches(); if (!loggedIn) return; showBatches(batches); }
     $('connection').textContent = status.worker_alive ? '● Macにつながっています・編集できます' : '○ Macにつながっています・編集処理は停止中です';
     $('project-count').textContent = `できあがり ${jobs.filter(j => j.status === 'completed').length} 本 →`;
     if (status.last_error) message(status.last_error);
@@ -94,6 +148,7 @@ async function refresh() {
         const card = document.createElement('article'); card.className = 'job';
         const h = document.createElement('h2'); h.textContent = (job.kind === 'multicam' ? '3本編集 · ' : '') + title(job);
         const state = document.createElement('p'); state.className = 'status'; state.textContent = labels[job.status] || '状態を確認しています'; card.append(h,state);
+        if (job.batch) { const b = document.createElement('p'); b.textContent = `まとめて生成 ${job.batch.batch_index}/${job.batch.batch_count}本目`; card.append(b); }
         if (job.template) { const used = document.createElement('p'); used.className = 'note'; used.textContent = `使用テンプレート：${job.template.name} v${job.template.version}`; card.append(used); }
         if (job.error) { const detail = document.createElement('details'), summary = document.createElement('summary'), text = document.createElement('p'); summary.textContent = '詳しい状況を見る'; text.textContent = job.error; detail.append(summary,text); card.append(detail); }
         if (job.kind === 'multicam') {
@@ -129,7 +184,7 @@ async function refresh() {
             finally { saveButton.disabled = false; }
           });
           save.append(heading, name, saveButton, saved); card.append(save);
-          if (job.kind === 'multicam') { const xml = document.createElement('a'); xml.className = 'download'; xml.href = api.xml(job.id); xml.textContent = 'Premiere Pro用XMLを保存'; card.append(xml); }
+          if (job.kind === 'multicam' || job.batch) { const xml = document.createElement('a'); xml.className = 'download'; xml.href = api.xml(job.id); xml.textContent = 'Premiere Pro用XMLを保存'; card.append(xml); }
         }
         $('jobs').append(card);
       }
