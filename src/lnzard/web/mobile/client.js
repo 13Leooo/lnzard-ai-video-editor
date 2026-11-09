@@ -23,10 +23,12 @@ export const StudioAPI = {
   async logout() { await request('/mobile/api/logout', {method:'POST'}); csrf = ''; },
   status: () => request('/mobile/api/status'),
   jobs: () => request('/mobile/api/jobs'),
-  multicam: upload_ids => request('/mobile/api/multicam', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({upload_ids, simultaneous:true})}),
+  templates: () => request('/mobile/api/templates'),
+  saveTemplate: (id, name) => request(`/mobile/api/jobs/${encodeURIComponent(id)}/templates`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})}),
+  multicam: (upload_ids, template_id='') => request('/mobile/api/multicam', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({upload_ids, simultaneous:true, ...(template_id ? {template_id} : {})})}),
   sync: id => request(`/mobile/api/jobs/${encodeURIComponent(id)}/sync`),
   xml: id => `/mobile/api/jobs/${encodeURIComponent(id)}/xml`,
-  register: id => request(`/mobile/api/uploads/${encodeURIComponent(id)}/jobs`, {method:'POST'}),
+  register: (id, template_id='') => request(`/mobile/api/uploads/${encodeURIComponent(id)}/jobs${template_id ? '?template_id=' + encodeURIComponent(template_id) : ''}`, {method:'POST'}),
   async reedit(id) {
     // Local PC and private mobile sessions have different CSRF tokens. Reuse each API's
     // existing session endpoint rather than weakening either authentication policy.

@@ -116,7 +116,10 @@ def synchronize(paths, manual_offsets=None, *, work_dir=None):
 
 
 def build_multicam_plan(sync, *, seconds=30, master=0, external=None, external_start_seconds=None,
-                        analysis_file=None, history_db=None, reuse_mode='prefer_unused', rights=None, visual_analyzer=None):
+                        analysis_file=None, history_db=None, reuse_mode='prefer_unused', rights=None, visual_analyzer=None, fixed_template=None):
+    if fixed_template is not None:
+        from .templates import validate_template
+        seconds = validate_template(fixed_template)['seconds']
     if seconds not in MODES or reuse_mode not in REUSE_MODES:
         raise ValueError('編集尺またはSMART REUSEモードが不正です')
     cameras = sync['cameras']
@@ -145,6 +148,11 @@ def build_multicam_plan(sync, *, seconds=30, master=0, external=None, external_s
     provider = visual_analyzer or analyze_video
     visuals = [provider(c) for c in cameras]
     past = history_snapshot(history_db) if history_db and reuse_mode != 'ignore_history' else {}
+    template_layout = None
+    if fixed_template is not None:
+        from .templates import layout
+        template_layout, notes = layout(fixed_template, analysis, total, audio_in)
+        warnings.extend(notes)
     segments, cursor, previous = [], 0, None
     while cursor < total:
         desired = min(total, cursor + 90)
@@ -153,6 +161,10 @@ def build_multicam_plan(sync, *, seconds=30, master=0, external=None, external_s
         # Do not create a final fragment shorter than one second.
         if total - end < 30:
             end = total
+        template_cut = None
+        if template_layout is not None:
+            template_cut = template_layout[len(segments)]
+            end = template_cut["out"]
         candidates = []
         for i, c in enumerate(cameras):
             lo = start + cursor - c['offset_frames']
@@ -169,15 +181,23 @@ def build_multicam_plan(sync, *, seconds=30, master=0, external=None, external_s
             candidates.append((quality - .7 * dark - penalty - (.25 if i == previous else 0), -i, i, lo, hi))
         if not candidates:
             raise ValueError('映像不足です。指定時刻を最後までカバーするカメラがありません。短い尺を選んでください')
-        _, _, i, lo, hi = max(candidates)
+        preferred = [c for c in candidates if template_cut is not None and c[2] == template_cut["camera"]]
+        if template_cut is not None and template_cut["camera"] is not None and not preferred:
+            warnings.append("保存したカメラの区間が不足したため利用可能なカメラで置き換えました")
+        _, _, i, lo, hi = max(preferred or candidates)
         segments.append({'source_id': cameras[i]['id'], 'timeline_in_frame': cursor, 'timeline_out_frame': end,
                          'source_in_frame': lo, 'source_out_frame': hi, 'speed': 1})
+        if template_cut is not None:
+            segments[-1]["section"] = template_cut["section"]
         previous, cursor = i, end
     result = {'schema_version': 'lnzard.edit.v1', 'timebase': {'numerator': 1, 'denominator': 30},
               'output': {'width': 1080, 'height': 1920, 'fps': 30, 'codec': 'h264', 'crop': 'center_fill', 'duration_frames': total},
               'sources': [{**c, 'visual': v} for c, v in zip(cameras, visuals)], 'audio': audio, 'segments': segments,
               'smart_reuse': {'mode': reuse_mode, 'history_db': str(history_db) if history_db else None},
+              'music_analysis': {'bpm': analysis.get('bpm'), 'beat_frames': beats},
               'multicam': {'sync': sync, 'start_frame': start, 'master_camera': None if external else cameras[master]['id']},
               'warnings': sync['warnings'] + warnings + [w for v in visuals for w in v['warnings']]}
+    if fixed_template is not None:
+        result["fixed_template"] = fixed_template
     validate_plan(result)
     return result

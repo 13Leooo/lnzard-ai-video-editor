@@ -321,10 +321,12 @@ class Pipeline:
                     plan = build_multicam_plan(sync, seconds=job['settings']['seconds'], master=multicam['master'],
                                               external=music if job['settings'].get('bgm') else None,
                                               external_start_seconds=multicam.get('external_start'), analysis_file=analysis_path,
-                                              rights=job['settings'].get('rights'), reuse_mode=job['settings']['reuse_mode'], history_db=self.config.history_db)
+                                              rights=job['settings'].get('rights'), reuse_mode=job['settings']['reuse_mode'], history_db=self.config.history_db,
+                                              fixed_template=job['settings'].get('fixed_template'))
                 else:
                     plan = build_plan([source], analysis_path, music_source=music, seconds=job["settings"]["seconds"], allow_silent=True,
-                                      rights=job["settings"].get("rights"), reuse_mode=job["settings"]["reuse_mode"], history_db=self.config.history_db)
+                                      rights=job["settings"].get("rights"), reuse_mode=job["settings"]["reuse_mode"], history_db=self.config.history_db,
+                                      fixed_template=job["settings"].get("fixed_template"))
                 if multicam:
                     plan['multicam']['sync_sha256'] = digest(sync_path)
                 save_report(plan, plan_path)

@@ -44,8 +44,14 @@ def load_music_analysis(filename, music):
         return empty, [f"音楽解析読込失敗。定間隔カットへフォールバック: {exc}"]
 
 
-def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, allow_silent=False, rights=None, reuse_mode="prefer_unused", history_db=None, editing_style=None):
+def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, allow_silent=False, rights=None, reuse_mode="prefer_unused", history_db=None, editing_style=None, fixed_template=None):
     style_fields = None
+    if fixed_template is not None:
+        from .templates import validate_template
+        validate_template(fixed_template)
+        if editing_style is not None:
+            raise ValueError("固定テンプレートと参考動画スタイルは同時指定できません")
+        seconds = fixed_template["seconds"]
     if editing_style is not None:
         from .viral import validate_style
         style_fields = validate_style(editing_style)
@@ -93,6 +99,16 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
     for item, visual in zip(media, visuals):
         boundaries = sorted({0, item["frames"], *[f for f in visual["scene_starts"] if 0 < f < item["frames"]]})
         available.append(list(zip(boundaries, boundaries[1:])))
+    template_layout = None
+    if fixed_template is not None:
+        from .templates import layout
+        template_layout, notes = layout(fixed_template, data, total)
+        warnings.extend(notes)
+        if any(c["camera"] is not None for c in fixed_template["cuts"]):
+            warnings.append("1本編集では保存したカメラ順は使わず、同じカット構成を1本の素材に適用します")
+        # A fixed cut may span a detected scene. Keep the original material
+        # capacity and no-overlap constraints without changing the cut rhythm.
+        available = [[(0, item["frames"])] for item in media]
     beats = sorted(set(round(t * FPS) for t in data["beats_seconds"] if 0 < t < seconds))
     # A reliable musical grid is preferred; sparse/missing grids get explicit fallback.
     segments, cursor, previous_source, previous_scene = [], 0, None, None
@@ -108,8 +124,14 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
         ideal = min(total, cursor + desired)
         nearby = [b for b in beats if cursor + 8 <= b <= min(total, cursor + desired + FPS)]
         end = min(nearby, key=lambda b: abs(b - ideal)) if nearby and ideal < total else ideal
+        template_cut = None
+        if template_layout is not None:
+            template_cut = template_layout[len(segments)]
+            end = template_cut["out"]
         length = end - cursor
         capacity = max(hi - lo for ranges in available for lo, hi in ranges)
+        if length > capacity and template_layout is not None:
+            raise ValueError("固定テンプレートのカットを配置する素材区間が不足しています")
         if length > capacity:
             possible = [b for b in beats if cursor < b <= cursor + capacity]
             end = max(possible) if possible else min(total, cursor + capacity)
@@ -132,7 +154,7 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
                     if not lo <= sample["frame"] < hi:
                         continue
                     # Place the strongest visual event near the clip start (the opening hook).
-                    start = max(lo, min(hi - length, sample["frame"]))
+                    start = lo if template_layout is not None else max(lo, min(hi - length, sample["frame"]))
                     scene = bisect.bisect_right(visual["scene_starts"], start) - 1
                     score = sample["score"]
                     if drop:
@@ -155,6 +177,8 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
                          "reason": "opening_highlight" if not cursor else "drop" if drop else "buildup" if buildup else "beat_cut" if end in beats else "fallback_cut",
                          "history_overlap_ratio": round(overlap_ratio(start, start + length, past.get(media[i]["sha256"], [])), 6) if reuse_mode != "ignore_history" else None,
                          "source_scene_index": scene, "beat_aligned_out": end in beats})
+        if template_cut is not None:
+            segments[-1]["section"] = template_cut["section"]
         cursor, previous_source, previous_scene = end, i, scene
     unsynced = sum(not s["beat_aligned_out"] for s in segments[:-1])
     if unsynced:
@@ -165,6 +189,8 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
             "audio": None if music is None else {**music, "timeline_in_frame": 0, "duration_frames": total, "source_in_frame": 0, "mode": "continuous_music", "rights": rights or {"owner": None, "license": None, "permission_note": None}},
             "music_analysis": {"path": str(Path(analysis_file).resolve()) if analysis_file else None, "bpm": data.get("bpm"), "beat_frames": beats},
             "segments": segments, "warnings": warnings + ["中央クロップです。人物追跡は行いません。音声は指定音源の先頭から連続使用し、並べ替えた映像との口元・手元の一致は保証しません。"]}
+    if fixed_template is not None:
+        plan["fixed_template"] = fixed_template
     validate_plan(plan)
     if editing_style is not None:
         plan["editing_style"] = {"style_id": editing_style.get("style_id"), "reference_ids": editing_style.get("reference_ids", []), "applied": dict(style_fields)}

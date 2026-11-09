@@ -15,10 +15,32 @@ function route() {
 window.addEventListener('hashchange', () => { route(); window.scrollTo(0,0); }); route();
 function signedIn(value) {
   loggedIn = value; $('login').hidden = value; $('workspace').hidden = !value;
-  if (!value) { api.clear(); uploadId = ''; $('start').hidden = true; $('jobs').replaceChildren(); $('reuse-jobs').replaceChildren(); $('jobs').dataset.signature = ''; }
+  if (!value) { savedTemplates = []; $('template-select').replaceChildren(new Option('使わない（これまでの編集）', '')); api.clear(); uploadId = ''; $('start').hidden = true; $('jobs').replaceChildren(); $('reuse-jobs').replaceChildren(); $('jobs').dataset.signature = ''; }
 }
 api.onExpired(() => { if (activeUpload) activeUpload.abort(); signedIn(false); });
 function session(data) { maxBytes = data.max_upload_bytes; $('limit').textContent = `送れるサイズ：${(maxBytes / 1024**3).toFixed(2)} GiBまで（MP4 / MOV）`; signedIn(true); }
+let savedTemplates = [];
+async function loadTemplates() {
+  const loaded = await api.templates();
+  if (!loggedIn) return;
+  const current = $('template-select').value;
+  savedTemplates = loaded;
+  $('template-select').replaceChildren(new Option('使わない（これまでの編集）', ''));
+  for (const template of savedTemplates) $('template-select').append(new Option(`${template.name} / v${template.version} / ${template.seconds}秒`, template.id));
+  $('template-select').value = savedTemplates.some(t => t.id === current) ? current : '';
+  describeTemplate();
+}
+function describeTemplate() {
+  const template = savedTemplates.find(t => t.id === $('template-select').value);
+  $('template-description').textContent = template ? `${template.name} v${template.version}・${template.seconds}秒。カット構成とカメラ順を使います。ズーム・テロップ・ドロップ映像演出は未対応です。` : '使わない場合はこれまでの編集です。完成動画から名前を付けて保存できます。ズーム・テロップ・ドロップ映像演出は未対応です。';
+}
+$('templates-refresh').addEventListener('click', async () => {
+  $('templates-refresh').disabled = true;
+  try { await loadTemplates(); } catch (error) { message(error.message); }
+  finally { $('templates-refresh').disabled = false; }
+});
+$('template-select').addEventListener('change', () => { describeTemplate(); multicamSubmitted = false; multicamReady(); });
+$('new-edit').addEventListener('click', () => { if (registering || multicamBusy) return; $('template-select').value = ''; describeTemplate(); multicamSubmitted = false; multicamReady(); document.querySelector('[data-mode=one]').click(); message('テンプレートを使わず、新しい編集を作ります。'); });
 function title(job) { const date = new Date(job.created_at); return `動画 ${job.id.slice(0,6)}${Number.isNaN(date.getTime()) ? '' : ' · ' + date.toLocaleString('ja-JP')}`; }
 function reuseList(jobs) {
   $('reuse-jobs').replaceChildren();
@@ -55,6 +77,7 @@ async function refresh() {
         const card = document.createElement('article'); card.className = 'job';
         const h = document.createElement('h2'); h.textContent = (job.kind === 'multicam' ? '3本編集 · ' : '') + title(job);
         const state = document.createElement('p'); state.className = 'status'; state.textContent = labels[job.status] || '状態を確認しています'; card.append(h,state);
+        if (job.template) { const used = document.createElement('p'); used.className = 'note'; used.textContent = `使用テンプレート：${job.template.name} v${job.template.version}`; card.append(used); }
         if (job.error) { const detail = document.createElement('details'), summary = document.createElement('summary'), text = document.createElement('p'); summary.textContent = '詳しい状況を見る'; text.textContent = job.error; detail.append(summary,text); card.append(detail); }
         if (job.kind === 'multicam') {
           const syncButton = document.createElement('button'); syncButton.className = 'quiet'; syncButton.textContent = '同期の推定結果を確認';
@@ -77,6 +100,18 @@ async function refresh() {
         if (job.status === 'completed') {
           const video = document.createElement('video'); video.controls = true; video.playsInline = true; video.preload = 'none'; video.src = api.preview(job.id); video.setAttribute('aria-label','できあがった動画');
           const link = document.createElement('a'); link.className = 'download'; link.href = api.download(job.id); link.textContent = 'スマホに保存（MP4）'; card.append(video,link);
+          const save = document.createElement('details'), heading = document.createElement('summary'); heading.textContent = 'この編集をテンプレート保存';
+          const name = document.createElement('input'); name.type = 'text'; name.maxLength = 80; name.placeholder = '例：L-Nzard DJ MIX V1'; name.setAttribute('aria-label', 'テンプレート名');
+          const saveButton = document.createElement('button'); saveButton.textContent = '新しい版として保存';
+          const saved = document.createElement('p'); saved.setAttribute('role', 'status');
+          saveButton.addEventListener('click', async () => {
+            if (!name.value.trim()) { saved.textContent = 'テンプレート名を入力してください。'; return; }
+            saveButton.disabled = true;
+            try { const result = await api.saveTemplate(job.id, name.value); saved.textContent = `${result.name} v${result.version} を保存しました。ズーム・テロップ・ドロップ映像演出は未対応です。`; await loadTemplates(); }
+            catch (error) { saved.textContent = error.message; }
+            finally { saveButton.disabled = false; }
+          });
+          save.append(heading, name, saveButton, saved); card.append(save);
           if (job.kind === 'multicam') { const xml = document.createElement('a'); xml.className = 'download'; xml.href = api.xml(job.id); xml.textContent = 'Premiere Pro用XMLを保存'; card.append(xml); }
         }
         $('jobs').append(card);
@@ -89,8 +124,9 @@ document.querySelectorAll('[data-mode]').forEach(button => button.addEventListen
   mode = button.dataset.mode;
   document.querySelectorAll('[data-mode]').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.mode === mode)));
   $('upload-panel').hidden = !['one','usual'].includes(mode); $('reuse-panel').hidden = mode !== 'reuse'; $('multicam-panel').hidden = mode !== 'three';
-  $('mode-title').textContent = mode === 'usual' ? 'いつもの設定で、動画を1本編集' : '動画を1本選ぶ';
-  $('mode-note').textContent = mode === 'usual' ? 'Macで保存済みの長さ・音楽設定を使います。専用テンプレートの切り替えは準備中です。' : '現在Macに保存されている設定で編集します。';
+  if (mode === 'usual') loadTemplates().then(() => $('template-select').focus()).catch(error => message(error.message));
+  $('mode-title').textContent = mode === 'usual' ? '保存したテンプレートで、動画を1本編集' : '動画を1本選ぶ';
+  $('mode-note').textContent = mode === 'usual' ? '保存済みの固定テンプレートを選択してください。未選択の場合は従来のMac設定で編集します。' : '現在Macに保存されている設定で編集します。';
 }));
 $('login-form').addEventListener('submit', async event => {
   event.preventDefault(); const token = $('token').value; $('token').value = ''; message();
@@ -108,10 +144,10 @@ $('upload').addEventListener('click', async () => {
   finally { activeUpload = null; $('upload').disabled = !loggedIn || !$('file').files[0]; $('file').disabled = false; $('progress').hidden = true; }
 });
 $('start').addEventListener('click', async () => {
-  if (!uploadId || registering || multicamBusy) return; registering = true; $('start').disabled = true;
-  try { await api.register(uploadId); uploadId = ''; $('start').hidden = true; message('編集を受け付けました。Macで順番に作ります。'); location.hash = 'projects'; await refresh(); }
+  if (!uploadId || registering || multicamBusy) return; registering = true; $('start').disabled = true; $('template-select').disabled = true;
+  try { await api.register(uploadId, $('template-select').value); uploadId = ''; $('start').hidden = true; message('編集を受け付けました。Macで順番に作ります。'); location.hash = 'projects'; await refresh(); }
   catch (error) { message(error.message); }
-  finally { registering = false; $('start').disabled = false; }
+  finally { registering = false; $('start').disabled = false; $('template-select').disabled = false; }
 });
 
 function multicamReady() {
@@ -124,8 +160,9 @@ $('multicam-start').addEventListener('click', async () => {
   const files = ['cam1','cam2','cam3'].map(id => $(id).files[0]);
   if (files.some(file => !file)) return;
   if (files.some(file => file.size > maxBytes || !/\.(mp4|mov)$/i.test(file.name))) { message('3本とも上限以内のMP4/MOVを選んでください。'); return; }
+  const templateId = $('template-select').value;
   multicamBusy = true; multicamReady(); message(); $('multicam-progress').hidden = false;
-  ['file','cam1','cam2','cam3','simultaneous'].forEach(id => { $(id).disabled = true; });
+  ['file','cam1','cam2','cam3','simultaneous','template-select'].forEach(id => { $(id).disabled = true; });
   document.querySelectorAll('[data-mode]').forEach(button => { button.disabled = true; });
   try {
     for (let i = 0; i < 3; i++) {
@@ -137,13 +174,13 @@ $('multicam-start').addEventListener('click', async () => {
       cameraUploads[i] = uploaded.upload_id;
     }
     $('multicam-status').textContent = '3本の編集を登録しています…';
-    await api.multicam(cameraUploads);
+    await api.multicam(cameraUploads, templateId);
     multicamSubmitted = true; $('multicam-status').textContent = '登録しました。同期が不確かな場合は停止し、理由を表示します。';
     message('3本編集を受け付けました。Macで同期・編集・書き出しを行います。'); location.hash = 'projects'; await refresh();
   } catch (error) { message(error.message + ' 一覧で登録結果を確認してください。自動で再送しません。'); $('multicam-status').textContent = '処理を続けられませんでした。表示された理由を確認してください。'; }
   finally {
     activeUpload = null; multicamBusy = false; $('multicam-progress').hidden = true;
-    ['file','cam1','cam2','cam3','simultaneous'].forEach(id => { $(id).disabled = false; });
+    ['file','cam1','cam2','cam3','simultaneous','template-select'].forEach(id => { $(id).disabled = false; });
     document.querySelectorAll('[data-mode]').forEach(button => { button.disabled = false; }); multicamReady();
   }
 });

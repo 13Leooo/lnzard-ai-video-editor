@@ -41,6 +41,9 @@ def setup(browser, width):
                 return route.fulfill(json={'csrf_token': 'mobile-csrf', 'max_upload_bytes': 1024 * 1024})
             if path == '/mobile/api/status': return route.fulfill(json={'worker_alive': True, 'last_error': None})
             if path == '/mobile/api/jobs': return route.fulfill(json=jobs)
+            if path == '/mobile/api/templates':
+                assert request.headers['x-lnzard-token'] == 'mobile-csrf'
+                return route.fulfill(json=[])
             if path == '/mobile/api/uploads':
                 assert request.headers['x-lnzard-token'] == 'mobile-csrf'
                 return route.fulfill(status=201, json={'upload_id': 'fixture-upload'})

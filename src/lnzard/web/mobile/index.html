@@ -16,8 +16,9 @@
 <button class="mode" data-mode="one" aria-pressed="true">1本で作る<small>動画を1本選んで編集</small></button>
 <button class="mode" data-mode="three" aria-pressed="false" aria-describedby="three-note">3本で作る<small>同時撮影の3カメラを自動編集</small></button>
 <button class="mode" data-mode="reuse" aria-pressed="false">前に送った動画を使う<small>完成した編集の元動画を再利用</small></button>
-<button class="mode" data-mode="usual" aria-pressed="false">いつもの編集で作る<small>Macに保存済みの設定を使う</small></button>
+<button class="mode" data-mode="usual" aria-pressed="false">いつもの編集で作る<small>保存したテンプレートを選んで編集</small></button>
 </div><p id="three-note" class="note">3本は同じ場面を同時撮影した、音声付きの動画を選んでください。別撮り3本は未対応です。</p>
+<section class="template-panel" aria-label="固定編集テンプレート"><h2>固定編集テンプレート</h2><button id="new-edit" type="button" class="quiet">新しい編集を作る</button><label for="template-select">使うテンプレート（1本・3本編集）</label><select id="template-select"><option value="">使わない（これまでの編集）</option></select><button id="templates-refresh" class="quiet" type="button">保存したテンプレートを読み込む</button><p id="template-description" class="note">完成動画から名前を付けて保存できます。同じ名前で保存すると新しい版になります。ズーム・テロップ・ドロップ映像演出は未対応です。</p><p class="note">テンプレートの尺を使い、別曲のBPM・ビート・検出された曲構成に合わせてカット時刻を調整します。固定尺のため並びの繰り返し・末尾の打ち切りがあり、完全に同じ秒数配置にはなりません。元動画や保存済みの版は上書きしません。</p></section>
 <div id="upload-panel"><h2 id="mode-title">動画を1本選ぶ</h2><p id="mode-note">現在Macに保存されている設定で編集します。</p>
 <label class="file-picker" for="file"><span aria-hidden="true">＋</span> 動画を選ぶ<input id="file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"></label>
 <p id="selected">動画はまだ選択されていません</p><p id="limit"></p><button id="upload" disabled>この動画を送る</button><progress id="progress" max="100" value="0" hidden aria-label="動画の送信状況"></progress><button id="start" hidden>この動画で編集をはじめる</button>

@@ -67,6 +67,8 @@ class Mobile:
         self.sessions = {}
         self.session_lock = threading.Lock()
         self.attempts = []  # Global, bounded login budget; forwarded IPs are untrusted.
+        from .templates import TemplateStore
+        self.templates = TemplateStore(engine.config.state)
         self.upload_slots = threading.BoundedSemaphore(2)
         self.directory = engine.config.local_root / 'mobile-uploads'
         if self.directory.is_symlink():
@@ -223,7 +225,7 @@ class Mobile:
         finally:
             part.unlink(missing_ok=True)
 
-    def register(self, key):
+    def register(self, key, template_id=None):
         if not re.fullmatch('[a-f0-9]{32}', key):
             raise HTTPException(404, 'アップロードが見つかりません')
         with self.db() as db:
@@ -232,11 +234,17 @@ class Mobile:
             if not row:
                 raise HTTPException(404, 'アップロードが見つかりません')
             name, sha, job_id = row
-            if job_id:
+            if job_id and template_id is None:
                 return self.engine.store.get(job_id)
+            template = self.templates.get(template_id) if template_id else None
             source, local = self.prepare_upload(name, sha)
-            job = self.engine.store.enqueue(sha, source, local=local)
-            db.execute('UPDATE uploads SET job_id=? WHERE id=?', (job['id'], key))
+            if template is None:
+                job = self.engine.store.enqueue(sha, source, local=local)
+                db.execute('UPDATE uploads SET job_id=? WHERE id=?', (job['id'], key))
+            else:
+                settings = {**self.engine.store.settings(), 'seconds': template['seconds'], 'fixed_template': template}
+                identity = 'mobile-template:' + key + ':' + template_id
+                job = self.engine.store.enqueue(sha, source, local=local, automatic=False, settings=settings, dedupe_key=identity)
         self.engine.changed.set()
         return job
 
@@ -258,10 +266,12 @@ class Mobile:
             verified_copy(source, local, temporary_dir=temporary, expected_sha=sha)
         return source, local
 
-    def register_multicam(self, upload_ids):
+    def register_multicam(self, upload_ids, template_id=None):
         if len(upload_ids) != 3 or len(set(upload_ids)) != 3 or any(not re.fullmatch('[a-f0-9]{32}', key) for key in upload_ids):
             raise HTTPException(422, 'CAM 1・2・3に異なる動画を1本ずつ指定してください')
-        identity = 'mobile-multicam:' + hashlib.sha256(json.dumps(upload_ids).encode()).hexdigest()
+        template = self.templates.get(template_id) if template_id else None
+        identity_data = [upload_ids, template_id] if template_id else upload_ids
+        identity = 'mobile-multicam:' + hashlib.sha256(json.dumps(identity_data).encode()).hexdigest()
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             rows = [db.execute('SELECT name,sha FROM uploads WHERE id=?', (key,)).fetchone() for key in upload_ids]
@@ -275,7 +285,7 @@ class Mobile:
                 material = self.engine.store.enqueue(sha, source, local, automatic=False,
                     dedupe_key='mobile-material:' + sha, material_only=True)
                 sources.append(material['id'])
-            job = self.engine.store.multicam(sources, request_key=identity, mobile_auto=True)
+            job = self.engine.store.multicam(sources, request_key=identity, mobile_auto=True, fixed_template=template)
         self.engine.changed.set()
         return job
 
@@ -284,6 +294,12 @@ class MulticamUploads(BaseModel):
     model_config = ConfigDict(extra='forbid')
     upload_ids: list[str] = Field(min_length=3, max_length=3)
     simultaneous: StrictBool
+    template_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
+class TemplateName(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=80)
 
 
 def validate_upload(path):
@@ -357,12 +373,46 @@ def install_mobile(app, engine, options):
         return await mobile.upload(request)
 
     @app.post('/mobile/api/uploads/{key}/jobs')
-    def register(key: str):
+    def register(key: str, template_id: str | None = None):
         try:
-            return mobile_job(mobile.register(key))
+            return mobile_job(mobile.register(key, template_id))
         except OSError as exc:
             raise HTTPException(507 if exc.errno in {errno.ENOSPC, errno.EDQUOT} or '容量不足' in str(exc) else 503,
                                 '登録用の保存容量またはローカルストレージを確認してください') from exc
+
+    @app.get('/mobile/api/templates')
+    def templates():
+        return mobile.templates.list()
+
+    @app.post('/mobile/api/jobs/{key}/templates', status_code=201)
+    async def save_template(key: str, request: Request):
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 1024:
+                raise HTTPException(413, 'テンプレート名の要求が大きすぎます')
+        try:
+            value = TemplateName.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422, 'テンプレート名を1〜80文字で入力してください') from None
+        def save():
+            job = engine.store.get(key)
+            if job['status'] != 'completed':
+                raise HTTPException(409, '完成した動画からだけテンプレートを保存できます')
+            folder = engine.artifacts(key)
+            path = folder / 'edit_plan.json'
+            if path.is_symlink() or not path.is_file() or path.resolve().parent != folder.resolve():
+                raise HTTPException(409, '完成した編集プランが見つかりません')
+            if path.stat().st_size > 8 * 1024 ** 2:
+                raise HTTPException(413, '編集プランが大きすぎます')
+            plan = json.loads(path.read_text(encoding='utf-8'))
+            analysis_path = folder / 'audio-analysis.json'
+            if analysis_path.is_file() and not analysis_path.is_symlink() and analysis_path.stat().st_size <= 8 * 1024 ** 2:
+                analysis = json.loads(analysis_path.read_text(encoding='utf-8'))
+                if analysis.get('status') == 'ok':
+                    plan['music_analysis'] = analysis
+            return mobile.templates.save(value.name, plan, source_job_id=key)
+        return await run_in_threadpool(save)
 
     @app.post('/mobile/api/multicam')
     async def multicam(request: Request):
@@ -378,7 +428,7 @@ def install_mobile(app, engine, options):
         if not value.simultaneous:
             raise HTTPException(422, '同時撮影した3本だけに対応しています。別撮りは未対応です')
         try:
-            return mobile_job(await run_in_threadpool(mobile.register_multicam, value.upload_ids))
+            return mobile_job(await run_in_threadpool(mobile.register_multicam, value.upload_ids, value.template_id))
         except OSError as exc:
             raise HTTPException(507 if exc.errno in {errno.ENOSPC, errno.EDQUOT} else 503,
                                 '保存容量またはローカルストレージを確認してください') from exc
@@ -424,4 +474,5 @@ def install_mobile(app, engine, options):
 
 def mobile_job(job):
     return {**{k: job[k] for k in ('id', 'status', 'stage', 'error', 'created_at')},
-            'kind': 'multicam' if job['settings'].get('multicam') else 'single'}
+            'kind': 'multicam' if job['settings'].get('multicam') else 'single',
+            **({'template': {k: job['settings']['fixed_template'].get(k) for k in ('id', 'name', 'version', 'source_job_id')}} if job['settings'].get('fixed_template') else {})}

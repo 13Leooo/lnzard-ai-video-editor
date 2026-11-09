@@ -137,7 +137,7 @@ class JobStore:
             return [dict(r) for r in db.execute("SELECT * FROM events WHERE job_id=? ORDER BY id", (key,))]
 
 
-    def multicam(self, source_ids, *, master=0, offsets=None, bgm=None, external_start=None, request_key=None, mobile_auto=False):
+    def multicam(self, source_ids, *, master=0, offsets=None, bgm=None, external_start=None, request_key=None, mobile_auto=False, fixed_template=None):
         if not 3 <= len(source_ids) <= 16 or len(set(source_ids)) != len(source_ids):
             raise ValueError("異なる素材ジョブを3〜16本選択してください")
         rows = [self.get(key) for key in source_ids]
@@ -154,7 +154,11 @@ class JobStore:
         settings = {**self.settings(), 'bgm': bgm,
                     'multicam': {'source_ids': source_ids, 'master': master, 'offsets': offsets, 'external_start': external_start, **({'mobile_auto': True} if mobile_auto else {})},
                     'multicam_approved': False}
-        validate_settings({k: v for k, v in settings.items() if k not in ('multicam', 'multicam_approved')})
+        if fixed_template is not None:
+            from .templates import validate_template
+            validate_template(fixed_template)
+            settings.update(seconds=fixed_template['seconds'], fixed_template=fixed_template)
+        validate_settings({k: v for k, v in settings.items() if k not in ('multicam', 'multicam_approved', 'fixed_template')})
         first = rows[0]
         job = self.enqueue(first['sha256'], first['source_path'], first['local_path'], automatic=False, parent=first['id'], settings=settings, dedupe_key=request_key)
         return self.get(job['id'])

@@ -1,5 +1,7 @@
 # L-Nzard AI VIDEO EDITOR
 
+名前付き固定編集テンプレートの保存・版選択・1本／3本編集への適用は [固定テンプレートV1](docs/fixed-edit-templates.md) を参照してください。ズーム・テロップ・ドロップ映像演出は未対応です。
+
 既存PRの依存関係・統合順序とMac M1での最短確認手順は [統合確認ガイド](docs/studio-integration.md) を参照してください。
 
 日本語UIからの3本編集は [操作・制約・Mac確認手順](docs/mobile-three-camera.md) を参照してください。
