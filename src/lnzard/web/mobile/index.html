@@ -1,6 +1,31 @@
 <!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#101116"><link rel="manifest" href="/mobile/manifest.webmanifest"><link rel="icon" href="/mobile/icon-192.png"><link rel="stylesheet" href="/mobile/style.css"><title>L-Nzard Studio</title><script src="/mobile/app.js" defer></script></head>
-<body><main><header><div class="brand"><span class="mark">L</span><div><small>MOBILE WORKSPACE</small><h1>L-Nzard <span>Studio</span></h1></div></div><p id="connection" role="status">Macへ接続中…</p></header>
-<section id="login"><small>PRIVATE CONNECTION</small><h2>スタジオに接続</h2><p>Macで設定した接続トークンを入力してください。</p><form id="login-form"><label for="token">接続トークン</label><input id="token" type="password" autocomplete="off" required minlength="32" maxlength="512"><button type="submit">接続する <span aria-hidden="true">↗</span></button></form></section>
-<div id="workspace" hidden><section><div class="section-title"><div><small>CREATE SOMETHING NEW</small><h2>新しいAI編集</h2></div><span class="badge">PHASE 01</span></div><p>動画を送信して、Macで編集を開始。</p><label class="file-picker" for="file"><span aria-hidden="true">＋</span> MP4 / MOV を選択<input id="file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"></label><p id="selected">動画はまだ選択されていません</p><p id="limit"></p><button id="upload" disabled>素材をアップロード</button><progress id="progress" max="100" value="0" hidden aria-label="アップロード進捗"></progress><button id="start" hidden>この素材でAI編集を開始</button><p class="note">Macの現在の編集設定を使用します。送信後、開始ボタンで登録してください。</p></section>
-<section><div class="section-title"><div><small>YOUR CREATIVE FLOW</small><h2>編集ジョブ</h2></div><button class="quiet" id="refresh">更新</button></div><div id="jobs"></div></section><footer><span>MAC ENGINE · PRIVATE STUDIO</span><button class="quiet" id="logout">ログアウト</button></footer></div><p id="message" role="alert" aria-live="polite"></p><p class="privacy">プライベート接続専用 · 動画はMacで処理されます</p></main></body></html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101116"><link rel="manifest" href="/mobile/manifest.webmanifest"><link rel="icon" href="/mobile/icon-192.png"><link rel="stylesheet" href="/mobile/style.css"><title>L-Nzard Studio</title><script type="module" src="/mobile/app.js"></script></head>
+<body><main>
+<header><a class="brand" href="#home"><span class="mark">L</span><span><small>L-Nzard Studio</small><strong>動画づくりを、かんたんに。</strong></span></a><p id="connection" role="status">接続を確認しています…</p></header>
+<section id="login"><h1>スタジオに接続</h1><p>Macで設定した接続トークンを入力してください。</p><form id="login-form"><label for="token">接続トークン</label><input id="token" type="password" autocomplete="off" required minlength="32" maxlength="512"><button type="submit">接続する</button></form></section>
+<div id="workspace" hidden>
+<nav class="studio-nav" aria-label="画面の切り替え"><a href="#home">ホーム</a><a href="#editor">編集する</a><a href="#projects">作った動画</a><button class="quiet" id="logout">ログアウト</button></nav>
+<div data-view="home"><div class="hero"><h1>今日は何を作りますか？</h1><p>動画を選んで、編集して、できあがり。<br>処理はMacにまかせられます。</p></div>
+<nav class="home-grid" aria-label="できること">
+<a class="choice featured" href="#editor"><span aria-hidden="true">✂</span><h2>編集する</h2><p>動画を1本選んで、おまかせ編集。</p><strong>はじめる →</strong></a>
+<a class="choice" href="#analyze"><span aria-hidden="true">⌕</span><h2>TikTok動画を分析する</h2><p>お手本の動画から、編集のヒントを。</p><strong class="coming">準備中・解析機能の統合待ち</strong></a>
+<a class="choice" href="#projects"><span aria-hidden="true">▷</span><h2>作った動画を見る</h2><p>できあがりを再生・確認。スマホに保存。</p><strong id="project-count">一覧を見る →</strong></a>
+</nav></div>
+<section data-view="editor" hidden><h1>どうやって作りますか？</h1><p>使いたい方法を選んでください。</p>
+<div class="mode-grid" role="group" aria-label="編集方法">
+<button class="mode" data-mode="one" aria-pressed="true">1本で作る<small>動画を1本選んで編集</small></button>
+<button class="mode" disabled aria-describedby="three-note">3本で作る<small>準備中</small></button>
+<button class="mode" data-mode="reuse" aria-pressed="false">前に送った動画を使う<small>完成した編集の元動画を再利用</small></button>
+<button class="mode" data-mode="usual" aria-pressed="false">いつもの編集で作る<small>Macに保存済みの設定を使う</small></button>
+</div><p id="three-note" class="note">3本で作る機能は準備中です。複数カメラの編集機能を統合してから使えるようになります。</p>
+<div id="upload-panel"><h2 id="mode-title">動画を1本選ぶ</h2><p id="mode-note">現在Macに保存されている設定で編集します。</p>
+<label class="file-picker" for="file"><span aria-hidden="true">＋</span> 動画を選ぶ<input id="file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"></label>
+<p id="selected">動画はまだ選択されていません</p><p id="limit"></p><button id="upload" disabled>この動画を送る</button><progress id="progress" max="100" value="0" hidden aria-label="動画の送信状況"></progress><button id="start" hidden>この動画で編集をはじめる</button>
+<p class="note">送るだけでは編集は始まりません。送信後に「編集をはじめる」を押してください。編集設定は変更しません。</p></div>
+<div id="reuse-panel" hidden><h2>使いたい元動画を選ぶ</h2><p>完成した編集の元動画を、現在のMac設定でもう一度編集します。処理中の素材は選べません。</p><div id="reuse-jobs"></div><p class="note">Macに元素材が残っている場合だけ再編集できます。元動画や前の完成動画は削除しません。</p></div>
+</section>
+<section data-view="analyze" hidden><span class="coming">準備中</span><h1>TikTok動画を分析する</h1><p>参考動画の解析機能は、まだこの版には統合されていません。</p><p>TikTokのURLを貼って取得する機能も未対応です。使えるようになるまで、動画の送信や外部サイトへのアクセスは行いません。</p><a class="download" href="#editor">動画編集へ戻る</a></section>
+<section data-view="projects" hidden><div class="section-title"><h1>作った動画を見る</h1><button class="quiet" id="refresh">一覧を更新</button></div><p>編集の進み具合と、できあがった動画を確認できます。</p><div id="jobs"></div></section>
+<footer><a href="#home">ホームに戻る</a><span>動画の処理はMacで行います</span></footer>
+</div><p id="message" role="alert" aria-live="polite"></p><p class="privacy">プライベート接続専用 · 自動ダウンロードはしません</p>
+</main></body></html>

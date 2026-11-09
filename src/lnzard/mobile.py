@@ -281,7 +281,7 @@ def install_mobile(app, engine, options):
 
     @app.get('/mobile/{asset}')
     def asset(asset: str):
-        types = {'app.js': 'application/javascript', 'sw.js': 'application/javascript', 'style.css': 'text/css',
+        types = {'app.js': 'application/javascript', 'client.js': 'application/javascript', 'sw.js': 'application/javascript', 'style.css': 'text/css',
                  'manifest.webmanifest': 'application/manifest+json', 'icon-192.png': 'image/png', 'icon-512.png': 'image/png'}
         if asset not in types:
             raise HTTPException(404)
