@@ -78,3 +78,15 @@ def test_viral_real_analysis_comparison_and_style_with_mobile_session(studio):
         assert r.status_code==200 and 'supported' in r.json()
         assert source.read_bytes()==before
         assert app.state.pipeline.store.list()==[]
+
+    # Persisted analyzer reports/styles survive restart without editing jobs.
+    style=r.json()
+    reopened=create_app(config,start_worker=False,mobile_options=MobileOptions(token,ORIGIN))
+    with TestClient(reopened,base_url=ORIGIN) as c:
+        assert c.get('/api/viral').status_code==401
+        h=authenticate(c,token)
+        assert c.get('/api/viral').json()['reports'][0]['id']==key
+        assert c.get('/api/viral/'+key).status_code==200
+        assert c.post('/api/viral/style',headers=h,json={'ids':[key]}).json()==style
+        assert source.read_bytes()==before
+        assert reopened.state.pipeline.store.list()==[]

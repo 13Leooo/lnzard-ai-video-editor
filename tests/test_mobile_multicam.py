@@ -12,6 +12,7 @@ from lnzard.dashboard import create_app
 from lnzard.ingest import digest
 from lnzard.mobile import MobileOptions
 from lnzard.pipeline_config import PipelineConfig
+from lnzard.reuse_history import list_usage
 from test_multicam import clips, decode_pcm
 
 ORIGIN = 'https://studio.example.ts.net'
@@ -146,3 +147,26 @@ def test_three_upload_sync_auto_render_mp4_xml_and_audio(studio,clips):
         for kind in ('preview','xml','sync'):
             assert client.get(f'/mobile/api/jobs/{key}/{kind}').status_code==401
     finally: engine.close()
+
+
+    history = list_usage(engine.config.history_db)
+    events = engine.store.events(key)
+    settings = engine.store.settings()
+    bundle_hashes = {p.name:digest(p) for p in folder.iterdir() if p.is_file()}
+    assert history
+    reopened = create_app(engine.config, start_worker=False, mobile_options=MobileOptions(TOKEN,ORIGIN))
+    with TestClient(reopened,base_url=ORIGIN) as c:
+        assert c.get('/mobile/api/jobs').status_code==401
+        login=c.post('/mobile/api/login',json={'token':TOKEN},headers={'Origin':ORIGIN,'X-LNzard-Login':'1'})
+        h={'Origin':ORIGIN,'X-LNzard-Token':login.json()['csrf_token']}
+        assert submit(c,h,ids).json()['id']==key
+        assert len(c.get('/mobile/api/jobs').json())==1
+        assert c.get(f'/mobile/api/jobs/{key}/preview').status_code==200
+        assert c.get(f'/mobile/api/jobs/{key}/xml').status_code==200
+        assert reopened.state.pipeline.store.get(key)==job
+        assert reopened.state.pipeline.store.events(key)==events
+        assert reopened.state.pipeline.store.settings()==settings
+        assert reopened.state.pipeline.store.claim() is None
+        assert list_usage(engine.config.history_db)==history
+        assert {p.name:digest(p) for p in folder.iterdir() if p.is_file()}==bundle_hashes
+        assert {p:digest(p) for p in before}==before
