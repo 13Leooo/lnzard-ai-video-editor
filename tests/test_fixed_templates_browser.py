@@ -25,19 +25,19 @@ def test_save_reload_select_and_submit_template(browser,width,kind):
 
     def single(route):
         assert route.request.method=='POST'
-        assert route.request.url.endswith('?template_id='+'e'*32)
+        assert route.request.url.endswith('&template_id='+'e'*32)
         submitted.append('single');route.fulfill(json={'id':'b'*32})
 
     def upload(route):
         uploads.append(1);route.fulfill(status=201,json={'upload_id':str(len(uploads))*32})
 
     def multi(route):
-        assert route.request.post_data_json=={'upload_ids':['1'*32,'2'*32,'3'*32], 'simultaneous':True,'template_id':'e'*32}
+        assert route.request.post_data_json=={'upload_ids':['1'*32,'2'*32,'3'*32], 'simultaneous':True,'smart_reuse':True,'template_id':'e'*32}
         submitted.append('multicam');route.fulfill(json={'id':'b'*32})
 
     page.route('**/mobile/api/templates',listing)
     page.route('**/mobile/api/jobs/'+'a'*32+'/templates',save)
-    page.route('**/mobile/api/uploads/*/jobs?template_id=*',single)
+    page.route('**/mobile/api/uploads/*/jobs?*template_id=*',single)
     page.route('**/mobile/api/multicam',multi)
     if kind=='multicam': page.route('**/mobile/api/uploads',upload)
     try:

@@ -1,5 +1,7 @@
 # L-Nzard AI VIDEO EDITOR
 
+保存素材の選択と、同じ実時間帯の別アングルも避けるスマホ向けSMART REUSEは [操作・履歴・制約](docs/smart-reuse.md) を参照してください。
+
 名前付き固定編集テンプレートの保存・版選択・1本／3本編集への適用は [固定テンプレートV1](docs/fixed-edit-templates.md) を参照してください。ズーム・テロップ・ドロップ映像演出は未対応です。
 
 既存PRの依存関係・統合順序とMac M1での最短確認手順は [統合確認ガイド](docs/studio-integration.md) を参照してください。

@@ -44,7 +44,7 @@ def load_music_analysis(filename, music):
         return empty, [f"音楽解析読込失敗。定間隔カットへフォールバック: {exc}"]
 
 
-def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, allow_silent=False, rights=None, reuse_mode="prefer_unused", history_db=None, editing_style=None, fixed_template=None):
+def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, allow_silent=False, rights=None, reuse_mode="prefer_unused", history_db=None, editing_style=None, fixed_template=None, usage_snapshot=None):
     style_fields = None
     if fixed_template is not None:
         from .templates import validate_template
@@ -73,6 +73,8 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
     if len({m["sha256"] for m in media}) != len(media):
         raise ValueError("別名でも同じ内容の動画は重複指定できません")
     past = history_snapshot(history_db) if reuse_mode != "ignore_history" else {}
+    if usage_snapshot is not None:
+        past = usage_snapshot
     total = seconds * FPS
     if sum(m["frames"] for m in media) < total:
         raise ValueError("素材不足です。指定時間以上の映像を用意してください（自動ループはしません）")
@@ -109,6 +111,11 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
         # A fixed cut may span a detected scene. Keep the original material
         # capacity and no-overlap constraints without changing the cut rhythm.
         available = [[(0, item["frames"])] for item in media]
+    if reuse_mode == 'unused_only':
+        from .reuse_history import unused_ranges
+        available = [[part for lo,hi in ranges for part in unused_ranges(lo,hi,past.get(item['sha256'], []))] for item,ranges in zip(media,available)]
+        if sum(hi-lo for ranges in available for lo,hi in ranges) < total:
+            raise ValueError('未使用の素材区間が不足しています。使用済み区間の重複は許可しません。別の素材を選んでください')
     beats = sorted(set(round(t * FPS) for t in data["beats_seconds"] if 0 < t < seconds))
     # A reliable musical grid is preferred; sparse/missing grids get explicit fallback.
     segments, cursor, previous_source, previous_scene = [], 0, None, None
@@ -131,7 +138,7 @@ def build_plan(sources, analysis_file=None, *, music_source=None, seconds=30, al
         length = end - cursor
         capacity = max(hi - lo for ranges in available for lo, hi in ranges)
         if length > capacity and template_layout is not None:
-            raise ValueError("固定テンプレートのカットを配置する素材区間が不足しています")
+            raise ValueError("固定テンプレートのカットを配置する未使用の連続区間が不足しています。重複は許可しません")
         if length > capacity:
             possible = [b for b in beats if cursor < b <= cursor + capacity]
             end = max(possible) if possible else min(total, cursor + capacity)

@@ -18,6 +18,7 @@
 <button class="mode" data-mode="reuse" aria-pressed="false">前に送った動画を使う<small>完成した編集の元動画を再利用</small></button>
 <button class="mode" data-mode="usual" aria-pressed="false">いつもの編集で作る<small>保存したテンプレートを選んで編集</small></button>
 </div><p id="three-note" class="note">3本は同じ場面を同時撮影した、音声付きの動画を選んでください。別撮り3本は未対応です。</p>
+<label for="source-mode">使う素材</label><select id="source-mode"><option value="new">新規アップロード</option><option value="saved">保存済み素材を選ぶ</option></select><p class="note">使用済みの時間帯は使いません。同期済み3カメラは、別アングルでも同じ時間帯を避けます。未使用区間が足りない場合は日本語で停止します。</p>
 <section class="template-panel" aria-label="固定編集テンプレート"><h2>固定編集テンプレート</h2><button id="new-edit" type="button" class="quiet">新しい編集を作る</button><label for="template-select">使うテンプレート（1本・3本編集）</label><select id="template-select"><option value="">使わない（これまでの編集）</option></select><button id="templates-refresh" class="quiet" type="button">保存したテンプレートを読み込む</button><p id="template-description" class="note">完成動画から名前を付けて保存できます。同じ名前で保存すると新しい版になります。ズーム・テロップ・ドロップ映像演出は未対応です。</p><p class="note">テンプレートの尺を使い、別曲のBPM・ビート・検出された曲構成に合わせてカット時刻を調整します。固定尺のため並びの繰り返し・末尾の打ち切りがあり、完全に同じ秒数配置にはなりません。元動画や保存済みの版は上書きしません。</p></section>
 <div id="upload-panel"><h2 id="mode-title">動画を1本選ぶ</h2><p id="mode-note">現在Macに保存されている設定で編集します。</p>
 <label class="file-picker" for="file"><span aria-hidden="true">＋</span> 動画を選ぶ<input id="file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"></label>
@@ -30,7 +31,7 @@
 <label class="simultaneous"><input id="simultaneous" type="checkbox">同じ場面を同時撮影した3本であることを確認しました</label>
 <p id="multicam-status" role="status">3本を選んで確認すると開始できます。</p><progress id="multicam-progress" max="100" value="0" hidden aria-label="3本の送信状況"></progress>
 <button id="multicam-start" disabled>AIで動画を作る</button><p class="note">Macの現在の編集尺で縦9:16 MP4とPremiere Pro用XMLを作ります。同期の信頼度や録音時計のずれを検証し、不確かな同期を採用しません。同期は推定であり、実機での確認が必要です。</p></div>
-<div id="reuse-panel" hidden><h2>使いたい元動画を選ぶ</h2><p>1本編集が完成した元動画を、現在のMac設定でもう一度編集します。3本編集は3本を選び直してください。</p><div id="reuse-jobs"></div><p class="note">Macに元素材が残っている場合だけ再編集できます。元動画や前の完成動画は削除しません。</p></div>
+<div id="reuse-panel" hidden><h2>保存済みの素材を選ぶ</h2><button id="materials-refresh" class="quiet" type="button">保存素材の一覧を更新</button><label for="saved-material">使いたい動画素材</label><select id="saved-material"><option value="">素材を読み込んでください</option></select><p id="material-note" class="note"></p><label id="saved-simultaneous-label" class="simultaneous" hidden><input id="saved-simultaneous" type="checkbox">同じ場面を同時撮影した3本であることを確認しました</label><button id="saved-start" disabled>この素材で編集する</button><p class="note">元動画は削除しません。選択中の固定テンプレートを使い、未選択ならMacの現在の編集尺を使います。</p></div>
 </section>
 <section data-view="analyze" hidden><span class="coming">URLからの取得は準備中</span><h1>TikTok動画を分析する</h1><p>Macに保存済みの参考動画を、既存の解析画面で分析・比較できます。参考動画送信は未対応です。Macの専用フォルダに配置してください。</p><p>TikTokのURLを貼って取得する機能も未対応です。この画面から外部サイトへのアクセスや動画の自動取得は行いません。</p><a class="download" href="/mobile/viral">保存済みの参考動画を分析する</a><a class="download" href="#editor">動画編集へ戻る</a></section>
 <section data-view="projects" hidden><div class="section-title"><h1>作った動画を見る</h1><button class="quiet" id="refresh">一覧を更新</button></div><p>編集の進み具合と、できあがった動画を確認できます。</p><div id="jobs"></div></section>

@@ -30,7 +30,7 @@ def test_three_camera_explicit_selection_upload_and_outputs(width):
                     state['uploads']+=1
                     return route.fulfill(status=201,json={'upload_id':str(state['uploads'])*32})
                 if path=='/mobile/api/multicam':
-                    assert req.post_data_json=={'upload_ids':['1'*32,'2'*32,'3'*32],'simultaneous':True}
+                    assert req.post_data_json=={'upload_ids':['1'*32,'2'*32,'3'*32],'simultaneous':True,'smart_reuse':True}
                     state['group']=True
                     return route.fulfill(json={'id':'f'*32})
                 if path.endswith('/sync'):

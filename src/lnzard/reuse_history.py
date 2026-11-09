@@ -8,7 +8,7 @@ import sqlite3
 
 from .ingest import digest, fingerprint
 
-MODES = {"prefer_unused": 0.40, "allow_reuse": 0.12, "ignore_history": 0.0}
+MODES = {"prefer_unused": 0.40, "allow_reuse": 0.12, "ignore_history": 0.0, "unused_only": 0.40}
 APPLICATION_ID = 0x4C4E5A52
 
 
@@ -65,15 +65,80 @@ def _read(path):
     return db
 
 
-def history_snapshot(path):
+def unused_ranges(start, end, intervals):
+    result, cursor = [], start
+    for lo, hi in merge_intervals(intervals):
+        if hi <= cursor or lo >= end:
+            continue
+        if lo > cursor:
+            result.append((cursor, min(lo, end)))
+        cursor = max(cursor, hi)
+    if cursor < end:
+        result.append((cursor, end))
+    return result
+
+
+def project_history(past, syncs):
+    result = {sha: merge_intervals(ranges) for sha, ranges in past.items()}
+    # Repeated passes cover chains of known synchronized recordings. Conflicting
+    # estimates can conservatively exclude extra frames; they never allow reuse.
+    for _ in range(len(syncs)):
+        before = dict(result)
+        for sync in syncs:
+            cameras = sync['cameras']
+            real = [(lo+c['offset_frames'], hi+c['offset_frames']) for c in cameras
+                    for lo,hi in result.get(c['sha256'], [])]
+            for c in cameras:
+                projected = [(max(0,lo-c['offset_frames']), min(c['frames'],hi-c['offset_frames'])) for lo,hi in real]
+                result[c['sha256']] = merge_intervals([*result.get(c['sha256'], []), *[(lo,hi) for lo,hi in projected if hi>lo]])
+        if result == before:
+            break
+    return result
+
+
+def _snapshot(db, exclude=None):
+    result = {}
+    tables = ['usages']
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_coverage'").fetchone():
+        tables.append('sync_coverage')
+    for table in tables:
+        query = f'SELECT material_sha256,source_in_frame,source_out_frame FROM {table}'
+        for sha,start,end in db.execute(query + (' WHERE edit_key<>?' if exclude else ''), (exclude,) if exclude else ()):
+            result.setdefault(sha, []).append((start,end))
+    return {sha:merge_intervals(ranges) for sha,ranges in result.items()}
+
+
+def history_snapshot(path, *, syncs=()):
     db = _read(path)
     if db is None:
         return {}
     try:
-        result = {}
-        for sha, start, end in db.execute("SELECT material_sha256, source_in_frame, source_out_frame FROM usages ORDER BY material_sha256, source_in_frame"):
-            result.setdefault(sha, []).append((start, end))
-        return {sha: merge_intervals(ranges) for sha, ranges in result.items()}
+        return project_history(_snapshot(db), syncs)
+    finally:
+        db.close()
+
+
+def _check_strict(db, plan, identities, output, syncs=()):
+    if plan.get('smart_reuse', {}).get('mode') != 'unused_only':
+        return
+    key = edit_key(plan, identities)
+    owner = db.execute('SELECT output_path FROM renders WHERE edit_key=?', (key,)).fetchone()
+    own = key if owner and Path(owner[0]).resolve() == Path(output).resolve() else None
+    current = [plan['multicam']['sync']] if plan.get('multicam') else []
+    past = project_history(_snapshot(db, own), [*syncs, *current])
+    by_id = {i['source']['id']: i['sha256'] for i in identities}
+    for cut in plan['segments']:
+        if overlap_ratio(cut['source_in_frame'], cut['source_out_frame'], past.get(by_id[cut['source_id']], [])):
+            raise ValueError('使用済みの時間帯と重複するため編集を停止しました。未使用の素材を選んでください')
+
+
+def verify_unused(plan, path, output, *, syncs=()):
+    db = _read(path)
+    if db is None:
+        return
+    try:
+        identities = [identify_source(s) for s in plan['sources']]
+        _check_strict(db, plan, identities, output, syncs)
     finally:
         db.close()
 
@@ -101,6 +166,8 @@ def _write(path):
                 db.execute(statement)
         else:
             _verify_schema(db)
+        # Additive extension: old v1 usage/history rows are preserved.
+        db.execute("CREATE TABLE IF NOT EXISTS sync_coverage (edit_key TEXT REFERENCES renders(edit_key) ON DELETE CASCADE, material_sha256 TEXT REFERENCES materials(sha256) ON DELETE CASCADE, source_in_frame INTEGER NOT NULL, source_out_frame INTEGER NOT NULL, PRIMARY KEY(edit_key,material_sha256,source_in_frame,source_out_frame))")
         db.commit()
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=FULL")
@@ -130,6 +197,13 @@ def _insert_usage(db, plan, identities, output):
     db.execute("INSERT OR IGNORE INTO renders(edit_key,output_path) VALUES (?,?)", (key, str(output)))
     for index, cut in enumerate(plan["segments"]):
         db.execute("INSERT OR IGNORE INTO usages VALUES (?,?,?,?,?,?,?)", (key, index, by_id[cut["source_id"]], cut["source_in_frame"], cut["source_out_frame"], cut["timeline_in_frame"], cut["timeline_out_frame"]))
+    if plan.get('multicam'):
+        start = plan['multicam']['start_frame']
+        end = start + plan['output']['duration_frames']
+        for c in plan['multicam']['sync']['cameras']:
+            lo, hi = max(0, start-c['offset_frames']), min(c['frames'],end-c['offset_frames'])
+            if hi > lo:
+                db.execute('INSERT OR IGNORE INTO sync_coverage VALUES (?,?,?,?)', (key,c['sha256'],lo,hi))
     return key
 
 
@@ -152,6 +226,7 @@ def publish_with_history(plan, identities, staged, output, db_path):
     published = False
     try:
         db.execute("BEGIN IMMEDIATE")
+        _check_strict(db, plan, identities, output)
         _insert_usage(db, plan, identities, output)
         os.link(staged, output)
         published = True
@@ -209,7 +284,7 @@ def reset_history(path, *, confirmation, sha256=None):
         db.close()
 
 
-def record_completed_usage(plan, output, db_path):
+def record_completed_usage(plan, output, db_path, *, syncs=()):
     """Pipeline finalization after MP4, XML and output bundle have been verified.
 
     Idempotent across a crash after this commit but before the job-status commit.
@@ -226,6 +301,7 @@ def record_completed_usage(plan, output, db_path):
     db = _write(db_path)
     try:
         db.execute("BEGIN IMMEDIATE")
+        _check_strict(db, plan, identities, output, syncs)
         _insert_usage(db, plan, identities, output)
         db.commit()
     except Exception:

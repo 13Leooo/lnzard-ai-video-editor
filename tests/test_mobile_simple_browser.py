@@ -41,6 +41,12 @@ def setup(browser, width):
                 return route.fulfill(json={'csrf_token': 'mobile-csrf', 'max_upload_bytes': 1024 * 1024})
             if path == '/mobile/api/status': return route.fulfill(json={'worker_alive': True, 'last_error': None})
             if path == '/mobile/api/jobs': return route.fulfill(json=jobs)
+            if path == '/mobile/api/materials':
+                return route.fulfill(json=[{'id':'a'*32,'kind':'single','name':'保存したDJ動画','used_seconds':15,'used_ranges':[[0,15]]}])
+            if path == '/mobile/api/reuse':
+                assert request.headers['x-lnzard-token'] == 'mobile-csrf'
+                assert request.post_data_json['material_id'] == 'a'*32
+                return route.fulfill(json={'id':'c'*32})
             if path == '/mobile/api/templates':
                 assert request.headers['x-lnzard-token'] == 'mobile-csrf'
                 return route.fulfill(json=[])
@@ -109,14 +115,15 @@ def test_reuse_explicit_confirmation_and_logout(browser):
     try:
         page.locator('.studio-nav').get_by_role('link', name='編集する', exact=True).click()
         page.get_by_role('button', name='前に送った動画を使う', exact=False).click()
-        button = page.get_by_role('button', name='この元動画でもう一度作る', exact=True)
+        page.get_by_label('使いたい動画素材',exact=True).select_option('a'*32)
+        button = page.get_by_role('button', name='この素材で編集する', exact=True)
         page.once('dialog', lambda dialog: dialog.dismiss())
         button.click()
-        assert not any(path.endswith('/reedit') for _, path in calls)
+        assert not any(path.endswith('/reuse') for _, path in calls)
         page.once('dialog', lambda dialog: dialog.accept())
         button.click()
         page.locator('[data-view=projects]').wait_for(state='visible')
-        assert sum(path.endswith('/reedit') for _, path in calls) == 1
+        assert sum(path.endswith('/reuse') for _, path in calls) == 1
         page.locator('.studio-nav').get_by_role('link', name='編集する', exact=True).click()
         assert button.is_disabled()
         page.get_by_role('button', name='ログアウト', exact=True).click()

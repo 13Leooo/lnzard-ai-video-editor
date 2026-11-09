@@ -116,7 +116,7 @@ def synchronize(paths, manual_offsets=None, *, work_dir=None):
 
 
 def build_multicam_plan(sync, *, seconds=30, master=0, external=None, external_start_seconds=None,
-                        analysis_file=None, history_db=None, reuse_mode='prefer_unused', rights=None, visual_analyzer=None, fixed_template=None):
+                        analysis_file=None, history_db=None, reuse_mode='prefer_unused', rights=None, visual_analyzer=None, fixed_template=None, usage_snapshot=None):
     if fixed_template is not None:
         from .templates import validate_template
         seconds = validate_template(fixed_template)['seconds']
@@ -128,14 +128,35 @@ def build_multicam_plan(sync, *, seconds=30, master=0, external=None, external_s
     for c in cameras:
         identify_source(c)
     start = max(0, sync['common_in_frame'])
+    initial_start = start
+    past = history_snapshot(history_db) if history_db and reuse_mode != 'ignore_history' else {}
+    if usage_snapshot is not None:
+        past = usage_snapshot
     total = seconds * 30
     music = probe_media(external or cameras[master]['path'])
     if not music['audio']:
         raise ValueError('マスター音源に音声がありません')
+    if reuse_mode == 'unused_only':
+        from .reuse_history import project_history, unused_ranges
+        past = project_history(past, [sync])
+        occupied = [(max(0,lo+c['offset_frames']), hi+c['offset_frames']) for c in cameras
+                    for lo,hi in past.get(c['sha256'], []) if hi+c['offset_frames']>0]
+        audio_end = math.floor((music['audio_offset_seconds'] + music['audio_duration_seconds']) * 30)
+        if external:
+            if external_start_seconds is None or not math.isfinite(external_start_seconds) or external_start_seconds < 0:
+                raise ValueError('外部マスター音源の開始秒が必要です')
+            audio_end += initial_start - round(external_start_seconds*30)
+        else:
+            audio_end += cameras[master]['offset_frames']
+        end_limit = min(max(c['offset_frames']+c['frames'] for c in cameras), audio_end)
+        choices = [(lo,hi) for lo,hi in unused_ranges(start,end_limit,occupied) if hi-lo >= total]
+        if not choices:
+            raise ValueError('同期した3カメラに未使用の連続時間帯が不足しています。別アングルでも同じ時間帯は再利用できません')
+        start = choices[0][0]
     if external:
         if external_start_seconds is None or not math.isfinite(external_start_seconds) or external_start_seconds < 0:
             raise ValueError('外部マスター音源は、編集先頭に対応する音源の開始秒を明示してください')
-        audio_in = round(external_start_seconds * 30)
+        audio_in = round(external_start_seconds * 30) + start - initial_start
     else:
         audio_in = start - cameras[master]['offset_frames']
     if audio_in < 0 or (audio_in + total) / 30 > music['audio_offset_seconds'] + music['audio_duration_seconds'] + .001:
@@ -147,7 +168,6 @@ def build_multicam_plan(sync, *, seconds=30, master=0, external=None, external_s
     # Future highlight detectors can supply the same frame/sample interface.
     provider = visual_analyzer or analyze_video
     visuals = [provider(c) for c in cameras]
-    past = history_snapshot(history_db) if history_db and reuse_mode != 'ignore_history' else {}
     template_layout = None
     if fixed_template is not None:
         from .templates import layout

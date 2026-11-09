@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 let loggedIn = false, maxBytes = 0, uploadId = '', activeUpload = null, refreshing = false;
 let registering = false, mode = 'one', multicamBusy = false, multicamSubmitted = false;
 let cameraUploads = ['', '', ''];
-const reuseAttempts = new Set();
+let savedMaterials = [], savedIntent = '', savedSubmitted = false;
 const labels = {waiting:'順番を待っています',analyzing:'動画と音楽を確認しています',editing:'編集中です',rendered:'仕上げています',exporting:'編集データを作っています',finalizing:'保存しています',completed:'できあがり',failed:'編集できませんでした',material:'元素材を保存しました',synchronizing:'3本の音声を合わせています',awaiting_sync:'同期結果の確認待ちです'};
 function message(text='') { $('message').textContent = text; }
 function route() {
@@ -15,7 +15,7 @@ function route() {
 window.addEventListener('hashchange', () => { route(); window.scrollTo(0,0); }); route();
 function signedIn(value) {
   loggedIn = value; $('login').hidden = value; $('workspace').hidden = !value;
-  if (!value) { savedTemplates = []; $('template-select').replaceChildren(new Option('使わない（これまでの編集）', '')); api.clear(); uploadId = ''; $('start').hidden = true; $('jobs').replaceChildren(); $('reuse-jobs').replaceChildren(); $('jobs').dataset.signature = ''; }
+  if (!value) { savedTemplates = []; $('template-select').replaceChildren(new Option('使わない（これまでの編集）', '')); api.clear(); uploadId = ''; $('start').hidden = true; $('jobs').replaceChildren(); $('saved-material').replaceChildren(new Option('素材を読み込んでください', '')); savedMaterials = []; savedIntent = ''; savedSubmitted = false; $('jobs').dataset.signature = ''; }
 }
 api.onExpired(() => { if (activeUpload) activeUpload.abort(); signedIn(false); });
 function session(data) { maxBytes = data.max_upload_bytes; $('limit').textContent = `送れるサイズ：${(maxBytes / 1024**3).toFixed(2)} GiBまで（MP4 / MOV）`; signedIn(true); }
@@ -39,27 +39,44 @@ $('templates-refresh').addEventListener('click', async () => {
   try { await loadTemplates(); } catch (error) { message(error.message); }
   finally { $('templates-refresh').disabled = false; }
 });
-$('template-select').addEventListener('change', () => { describeTemplate(); multicamSubmitted = false; multicamReady(); });
-$('new-edit').addEventListener('click', () => { if (registering || multicamBusy) return; $('template-select').value = ''; describeTemplate(); multicamSubmitted = false; multicamReady(); document.querySelector('[data-mode=one]').click(); message('テンプレートを使わず、新しい編集を作ります。'); });
+$('template-select').addEventListener('change', () => { describeTemplate(); multicamSubmitted = false; multicamReady(); savedIntent = ''; savedSubmitted = false; savedReady(); });
+$('new-edit').addEventListener('click', () => { if (registering || multicamBusy) return; $('template-select').value = ''; describeTemplate(); multicamSubmitted = false; multicamReady(); savedIntent = ''; savedSubmitted = false; savedReady(); $('source-mode').value = 'new'; document.querySelector('[data-mode=one]').click(); message('テンプレートを使わず、新しい編集を作ります。'); });
 function title(job) { const date = new Date(job.created_at); return `動画 ${job.id.slice(0,6)}${Number.isNaN(date.getTime()) ? '' : ' · ' + date.toLocaleString('ja-JP')}`; }
-function reuseList(jobs) {
-  $('reuse-jobs').replaceChildren();
-  const ready = jobs.filter(job => job.status === 'completed' && job.kind !== 'multicam');
-  if (!ready.length) { const p = document.createElement('p'); p.textContent = '使える元動画はまだありません。まず「1本で作る」から編集してください。'; $('reuse-jobs').append(p); }
-  ready.forEach(job => {
-    const card = document.createElement('article'); card.className = 'job';
-    const text = document.createElement('p'); text.textContent = title(job);
-    const button = document.createElement('button'); button.textContent = 'この元動画でもう一度作る'; button.disabled = reuseAttempts.has(job.id);
-    button.addEventListener('click', async () => {
-      if (reuseAttempts.has(job.id)) return;
-      if (!window.confirm('この元動画を、現在のMac設定でもう一度編集しますか？')) return;
-      reuseAttempts.add(job.id); button.disabled = true;
-      try { await api.reedit(job.id); message('編集を受け付けました。できあがり一覧で確認できます。'); location.hash = 'projects'; await refresh(); }
-      catch (error) { message(error.message + ' 登録結果は一覧で確認してください。自動で再登録はしません。'); }
-    });
-    card.append(text, button); $('reuse-jobs').append(card);
-  });
+function sourcePanels() {
+  const saved = $('source-mode').value === 'saved' || mode === 'reuse';
+  $('upload-panel').hidden = saved || mode === 'three';
+  $('multicam-panel').hidden = saved || mode !== 'three';
+  $('reuse-panel').hidden = !saved;
 }
+function savedReady() {
+  const item = savedMaterials.find(m => m.id === $('saved-material').value);
+  $('saved-simultaneous-label').hidden = !item || item.kind !== 'multicam';
+  $('saved-start').disabled = registering || multicamBusy || savedSubmitted || !item || (item.kind === 'multicam' && !$('saved-simultaneous').checked);
+  $('material-note').textContent = item ? (item.kind === 'multicam' ? '同期済みの3本を再確認し、未使用の連続時間帯で編集します。' : `使用済み ${item.used_seconds.toFixed(1)}秒。未使用部分だけを使い、不足する場合は停止します。`) : '保存した素材を選んでください。';
+}
+async function loadMaterials() {
+  const data = await api.materials(); if (!loggedIn) return;
+  savedMaterials = data.filter(m => mode === 'reuse' || (mode === 'three' ? m.kind === 'multicam' : m.kind === 'single'));
+  const current = $('saved-material').value;
+  $('saved-material').replaceChildren(new Option(savedMaterials.length ? '使う素材を選ぶ' : '利用できる保存素材がありません', ''));
+  for (const item of savedMaterials) $('saved-material').append(new Option(`${item.kind === 'multicam' ? '3カメラ' : '1本'}：${item.name}`, item.id));
+  $('saved-material').value = savedMaterials.some(m => m.id === current) ? current : '';
+  savedReady();
+}
+$('source-mode').addEventListener('change', () => { if ($('source-mode').value === 'new' && mode === 'reuse') document.querySelector('[data-mode=one]').click(); sourcePanels(); if ($('source-mode').value === 'saved') loadMaterials().catch(error => message(error.message)); });
+$('materials-refresh').addEventListener('click', () => loadMaterials().catch(error => message(error.message)));
+$('saved-material').addEventListener('change', () => { savedIntent = ''; savedSubmitted = false; $('saved-simultaneous').checked = false; savedReady(); });
+$('saved-simultaneous').addEventListener('change', savedReady);
+$('saved-start').addEventListener('click', async () => {
+  const item = savedMaterials.find(m => m.id === $('saved-material').value);
+  if (!item || registering || multicamBusy || activeUpload || savedSubmitted || (item.kind === 'multicam' && !$('saved-simultaneous').checked)) return;
+  if (!window.confirm('未使用の区間だけで編集します。素材不足の場合は停止します。編集を開始しますか？')) return;
+  if (!savedIntent) savedIntent = crypto.randomUUID().replaceAll('-', '');
+  registering = true; savedReady(); $('template-select').disabled = true; $('saved-material').disabled = true;
+  try { await api.savedEdit(item.id, savedIntent, $('template-select').value, item.kind === 'multicam'); savedSubmitted = true; message('保存素材の編集を受け付けました。未使用区間が不足する場合は停止します。'); location.hash = 'projects'; await refresh(); }
+  catch (error) { message(error.message + ' 一覧で結果を確認してください。自動では再登録しません。'); }
+  finally { registering = false; $('template-select').disabled = false; $('saved-material').disabled = false; savedReady(); }
+});
 async function refresh() {
   if (!loggedIn || refreshing) return; refreshing = true;
   try {
@@ -71,7 +88,7 @@ async function refresh() {
     if (status.last_error) message(status.last_error);
     const signature = JSON.stringify(jobs);
     if ($('jobs').dataset.signature !== signature) {
-      $('jobs').dataset.signature = signature; $('jobs').replaceChildren(); reuseList(jobs);
+      $('jobs').dataset.signature = signature; $('jobs').replaceChildren();
       if (!jobs.length) { const p = document.createElement('p'); p.textContent = 'まだ動画がありません。「編集する」からはじめましょう。'; $('jobs').append(p); }
       for (const job of jobs) {
         const card = document.createElement('article'); card.className = 'job';
@@ -123,7 +140,9 @@ async function refresh() {
 document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', () => {
   mode = button.dataset.mode;
   document.querySelectorAll('[data-mode]').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.mode === mode)));
-  $('upload-panel').hidden = !['one','usual'].includes(mode); $('reuse-panel').hidden = mode !== 'reuse'; $('multicam-panel').hidden = mode !== 'three';
+  if (mode === 'reuse') $('source-mode').value = 'saved';
+  sourcePanels();
+  if ($('source-mode').value === 'saved') loadMaterials().catch(error => message(error.message));
   if (mode === 'usual') loadTemplates().then(() => $('template-select').focus()).catch(error => message(error.message));
   $('mode-title').textContent = mode === 'usual' ? '保存したテンプレートで、動画を1本編集' : '動画を1本選ぶ';
   $('mode-note').textContent = mode === 'usual' ? '保存済みの固定テンプレートを選択してください。未選択の場合は従来のMac設定で編集します。' : '現在Macに保存されている設定で編集します。';
@@ -187,7 +206,7 @@ $('multicam-start').addEventListener('click', async () => {
 
 $('refresh').addEventListener('click', refresh);
 $('logout').addEventListener('click', async () => {
-  try { if (activeUpload) activeUpload.abort(); await api.logout(); signedIn(false); $('file').value = ''; $('selected').textContent = '動画はまだ選択されていません'; $('upload').disabled = true; reuseAttempts.clear(); cameraUploads = ['', '', '']; multicamSubmitted = false; ['cam1','cam2','cam3'].forEach(id => { $(id).value = ''; }); $('simultaneous').checked = false; multicamReady(); message('ログアウトしました。'); }
+  try { if (activeUpload) activeUpload.abort(); await api.logout(); signedIn(false); $('file').value = ''; $('selected').textContent = '動画はまだ選択されていません'; $('upload').disabled = true; savedMaterials = []; savedIntent = ''; savedSubmitted = false; cameraUploads = ['', '', '']; multicamSubmitted = false; ['cam1','cam2','cam3'].forEach(id => { $(id).value = ''; }); $('simultaneous').checked = false; multicamReady(); message('ログアウトしました。'); }
   catch (error) { message(error.message); }
 });
 (async () => { try { session(await api.restore()); await refresh(); } catch { $('connection').textContent = '● ログインしてください'; } })();

@@ -225,7 +225,7 @@ class Mobile:
         finally:
             part.unlink(missing_ok=True)
 
-    def register(self, key, template_id=None):
+    def register(self, key, template_id=None, smart_reuse=False):
         if not re.fullmatch('[a-f0-9]{32}', key):
             raise HTTPException(404, 'アップロードが見つかりません')
         with self.db() as db:
@@ -234,16 +234,18 @@ class Mobile:
             if not row:
                 raise HTTPException(404, 'アップロードが見つかりません')
             name, sha, job_id = row
-            if job_id and template_id is None:
+            if job_id and template_id is None and not smart_reuse:
                 return self.engine.store.get(job_id)
             template = self.templates.get(template_id) if template_id else None
             source, local = self.prepare_upload(name, sha)
-            if template is None:
+            if template is None and not smart_reuse:
                 job = self.engine.store.enqueue(sha, source, local=local)
                 db.execute('UPDATE uploads SET job_id=? WHERE id=?', (job['id'], key))
             else:
-                settings = {**self.engine.store.settings(), 'seconds': template['seconds'], 'fixed_template': template}
-                identity = 'mobile-template:' + key + ':' + template_id
+                settings = {**self.engine.store.settings(), **({'seconds': template['seconds'], 'fixed_template': template} if template else {})}
+                if smart_reuse:
+                    settings['reuse_mode'] = 'unused_only'
+                identity = ('mobile-unused:' if smart_reuse else 'mobile-template:') + key + ':' + (template_id or '')
                 job = self.engine.store.enqueue(sha, source, local=local, automatic=False, settings=settings, dedupe_key=identity)
         self.engine.changed.set()
         return job
@@ -266,11 +268,11 @@ class Mobile:
             verified_copy(source, local, temporary_dir=temporary, expected_sha=sha)
         return source, local
 
-    def register_multicam(self, upload_ids, template_id=None):
+    def register_multicam(self, upload_ids, template_id=None, smart_reuse=False):
         if len(upload_ids) != 3 or len(set(upload_ids)) != 3 or any(not re.fullmatch('[a-f0-9]{32}', key) for key in upload_ids):
             raise HTTPException(422, 'CAM 1・2・3に異なる動画を1本ずつ指定してください')
         template = self.templates.get(template_id) if template_id else None
-        identity_data = [upload_ids, template_id] if template_id else upload_ids
+        identity_data = [upload_ids, template_id, "unused_only"] if smart_reuse else [upload_ids, template_id] if template_id else upload_ids
         identity = 'mobile-multicam:' + hashlib.sha256(json.dumps(identity_data).encode()).hexdigest()
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -285,15 +287,103 @@ class Mobile:
                 material = self.engine.store.enqueue(sha, source, local, automatic=False,
                     dedupe_key='mobile-material:' + sha, material_only=True)
                 sources.append(material['id'])
-            job = self.engine.store.multicam(sources, request_key=identity, mobile_auto=True, fixed_template=template)
+            job = self.engine.store.multicam(sources, request_key=identity, mobile_auto=True, fixed_template=template, reuse_mode='unused_only' if smart_reuse else None)
         self.engine.changed.set()
         return job
+
+
+    def saved_materials(self):
+        from .reuse_history import history_snapshot
+        past = history_snapshot(self.engine.config.history_db, syncs=self.engine.known_syncs())
+        rows, result, seen = self.engine.store.list(), [], set()
+        valid = {}
+        for job in rows:
+            if job['settings'].get('multicam') or not job['local_path']:
+                continue
+            path = Path(job['local_path'])
+            if path.is_symlink() or not path.is_file() or path.resolve().parent != self.engine.config.vault.resolve():
+                continue
+            valid[job['id']] = job
+            if job['sha256'] not in seen:
+                seen.add(job['sha256'])
+                ranges = past.get(job['sha256'], [])
+                result.append({'id':job['id'], 'kind':'single', 'name':Path(job['source_path']).name,
+                               'used_seconds':sum(hi-lo for lo,hi in ranges)/30,
+                               'used_ranges':[[lo/30,hi/30] for lo,hi in ranges]})
+        # Fully received uploads are selectable even if the user never started
+        # an edit. Promotion to the verified vault happens only on explicit use.
+        with self.db() as db:
+            uploads = db.execute('SELECT id,name,sha FROM uploads ORDER BY rowid DESC').fetchall()
+        for key,name,sha in uploads:
+            path = self.directory / name
+            if sha in seen or path.is_symlink() or not path.is_file() or path.resolve().parent != self.directory.resolve():
+                continue
+            seen.add(sha)
+            ranges = past.get(sha, [])
+            result.append({'id':key, 'kind':'single', 'name':Path(name).name,
+                           'used_seconds':sum(hi-lo for lo,hi in ranges)/30,
+                           'used_ranges':[[lo/30,hi/30] for lo,hi in ranges]})
+        for job in rows:
+            group = job['settings'].get('multicam')
+            if not group or len(group['source_ids']) != 3 or not job['settings'].get('multicam_approved'):
+                continue
+            if not all(key in valid for key in group['source_ids']):
+                continue
+            sync = self.engine.config.jobs / job['id'] / 'sync.json'
+            if sync.is_file() and not sync.is_symlink() and hashlib.sha256(sync.read_bytes()).hexdigest() == job['settings'].get('multicam_sync_sha256'):
+                result.append({'id':job['id'], 'kind':'multicam', 'name':'同期済み3カメラ '+job['id'][:6]})
+        return result
+
+    def register_saved(self, value):
+        from .ingest import digest
+        try:
+            original = self.engine.store.get(value.material_id)
+        except KeyError:
+            with self.db() as db:
+                row = db.execute('SELECT name,sha FROM uploads WHERE id=?', (value.material_id,)).fetchone()
+            if row is None:
+                raise HTTPException(404, '保存素材が見つかりません') from None
+            source, local = self.prepare_upload(*row)
+            original = self.engine.store.enqueue(row[1], source, local, automatic=False,
+                dedupe_key='mobile-material:'+row[1], material_only=True)
+        group = original['settings'].get('multicam')
+        if group and not any(item['id'] == value.material_id for item in self.saved_materials()):
+            raise HTTPException(409, '保存素材が見つからないか、元動画または同期情報が利用できません')
+        if not group and not original['local_path']:
+            raise HTTPException(409, '取り込み済みの保存素材を選んでください')
+        if group and not value.simultaneous:
+            raise HTTPException(422, '同時撮影した3カメラであることを確認してください')
+        sources = group['source_ids'] if group else [original['id']]
+        for key in sources:
+            row = self.engine.store.get(key)
+            path = Path(row['local_path'])
+            if path.is_symlink() or not path.is_file() or path.resolve().parent != self.engine.config.vault.resolve() or digest(path) != row['sha256']:
+                raise HTTPException(409, '保存した元動画が変更されています。編集を停止しました')
+        template = self.templates.get(value.template_id) if value.template_id else None
+        identity = 'saved-unused:' + hashlib.sha256(json.dumps([value.request_id,value.material_id,value.template_id]).encode()).hexdigest()
+        if group:
+            job = self.engine.store.multicam(sources, request_key=identity, mobile_auto=True, fixed_template=template, reuse_mode='unused_only')
+        else:
+            settings = {**self.engine.store.settings(), 'reuse_mode':'unused_only', **({'seconds':template['seconds'], 'fixed_template':template} if template else {})}
+            job = self.engine.store.enqueue(original['sha256'], original['source_path'], original['local_path'],
+                automatic=False, parent=original['id'], settings=settings, dedupe_key=identity)
+        self.engine.changed.set()
+        return job
+
+
+class SavedEdit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    material_id: str = Field(pattern=r'^[a-f0-9]{32}$')
+    request_id: str = Field(pattern=r'^[a-f0-9]{32}$')
+    template_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
+    simultaneous: StrictBool = False
 
 
 class MulticamUploads(BaseModel):
     model_config = ConfigDict(extra='forbid')
     upload_ids: list[str] = Field(min_length=3, max_length=3)
     simultaneous: StrictBool
+    smart_reuse: StrictBool = False
     template_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
@@ -373,12 +463,29 @@ def install_mobile(app, engine, options):
         return await mobile.upload(request)
 
     @app.post('/mobile/api/uploads/{key}/jobs')
-    def register(key: str, template_id: str | None = None):
+    def register(key: str, template_id: str | None = None, smart_reuse: bool = False):
         try:
-            return mobile_job(mobile.register(key, template_id))
+            return mobile_job(mobile.register(key, template_id, smart_reuse))
         except OSError as exc:
             raise HTTPException(507 if exc.errno in {errno.ENOSPC, errno.EDQUOT} or '容量不足' in str(exc) else 503,
                                 '登録用の保存容量またはローカルストレージを確認してください') from exc
+
+    @app.get('/mobile/api/materials')
+    def saved_materials():
+        return mobile.saved_materials()
+
+    @app.post('/mobile/api/reuse')
+    async def saved_edit(request: Request):
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 2048:
+                raise HTTPException(413, '保存素材の要求が大きすぎます')
+        try:
+            value = SavedEdit.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(422, '保存素材と編集の識別子を確認してください') from None
+        return mobile_job(await run_in_threadpool(mobile.register_saved, value))
 
     @app.get('/mobile/api/templates')
     def templates():
@@ -428,7 +535,7 @@ def install_mobile(app, engine, options):
         if not value.simultaneous:
             raise HTTPException(422, '同時撮影した3本だけに対応しています。別撮りは未対応です')
         try:
-            return mobile_job(await run_in_threadpool(mobile.register_multicam, value.upload_ids, value.template_id))
+            return mobile_job(await run_in_threadpool(mobile.register_multicam, value.upload_ids, value.template_id, value.smart_reuse))
         except OSError as exc:
             raise HTTPException(507 if exc.errno in {errno.ENOSPC, errno.EDQUOT} else 503,
                                 '保存容量またはローカルストレージを確認してください') from exc

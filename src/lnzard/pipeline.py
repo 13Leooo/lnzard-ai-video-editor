@@ -21,7 +21,7 @@ from .jobs import JobStore
 from .multicam import synchronize, build_multicam_plan
 from .premiere_xml import export_xml, validate_xml
 from .render import render_plan, validate_rendered_output
-from .reuse_history import identify_source, record_completed_usage
+from .reuse_history import identify_source, record_completed_usage, history_snapshot, verify_unused
 from .transfers import publish_bundle, verified_copy
 from .video import probe_media
 
@@ -260,6 +260,24 @@ class Pipeline:
         except Exception:
             self.log.exception("FAILEDへのエラー情報保存失敗（ジョブDBのエラーは保持）")
 
+    def known_syncs(self, required_shas=()):
+        result = []
+        for job in self.store.list():
+            expected = job['settings'].get('multicam_sync_sha256')
+            if not expected or not job['settings'].get('multicam_approved'):
+                continue
+            path = self.config.jobs / job['id'] / 'sync.json'
+            if path.is_file() and not path.is_symlink() and digest(path) == expected:
+                result.append(json.loads(path.read_text(encoding='utf-8')))
+            elif required_shas:
+                try:
+                    related = {self.store.get(key)['sha256'] for key in job['settings']['multicam']['source_ids']}
+                except KeyError:
+                    raise ValueError('保存済み3カメラの素材情報が不足し、安全な重複判定ができません') from None
+                if related.intersection(required_shas):
+                    raise ValueError('保存済み3カメラの同期情報が見つからないか変更されています。安全な重複判定ができないため停止しました')
+        return result
+
     def process(self, job):
         key = job["id"]
         stage = "analyzing"
@@ -276,6 +294,10 @@ class Pipeline:
             plan_path = directory / "edit_plan.json"
             mp4, xml = directory / "final.mp4", directory / "timeline.xml"
             multicam = job['settings'].get('multicam')
+            strict = job['settings']['reuse_mode'] == 'unused_only'
+            required = {self.store.get(i)['sha256'] for i in multicam['source_ids']} if multicam else {job['sha256']}
+            syncs = self.known_syncs(required) if strict else []
+            usage = history_snapshot(self.config.history_db, syncs=syncs) if strict else None
             sync = None
             if multicam:
                 rows = [self.store.get(i) for i in multicam['source_ids']]
@@ -322,11 +344,11 @@ class Pipeline:
                                               external=music if job['settings'].get('bgm') else None,
                                               external_start_seconds=multicam.get('external_start'), analysis_file=analysis_path,
                                               rights=job['settings'].get('rights'), reuse_mode=job['settings']['reuse_mode'], history_db=self.config.history_db,
-                                              fixed_template=job['settings'].get('fixed_template'))
+                                              fixed_template=job['settings'].get('fixed_template'), usage_snapshot=usage)
                 else:
                     plan = build_plan([source], analysis_path, music_source=music, seconds=job["settings"]["seconds"], allow_silent=True,
                                       rights=job["settings"].get("rights"), reuse_mode=job["settings"]["reuse_mode"], history_db=self.config.history_db,
-                                      fixed_template=job["settings"].get("fixed_template"))
+                                      fixed_template=job["settings"].get("fixed_template"), usage_snapshot=usage)
                 if multicam:
                     plan['multicam']['sync_sha256'] = digest(sync_path)
                 save_report(plan, plan_path)
@@ -357,6 +379,8 @@ class Pipeline:
             validate_plan(plan)
             for item in plan["sources"]:
                 identify_source(item)
+            if strict:
+                verify_unused(plan, self.config.history_db, self.config.output / key / "final.mp4", syncs=syncs)
             stage = "editing"
             self.store.change(key, status="editing")
             receipt_path = mp4.parent / "render-receipt.json"
@@ -385,7 +409,10 @@ class Pipeline:
             output = publish_bundle(self.config.output, key, sources)
             stage = "finalizing"
             self.store.change(key, status="finalizing", output=output)
-            record_completed_usage(plan, output / "final.mp4", self.config.history_db)
+            if strict:
+                record_completed_usage(plan, output / "final.mp4", self.config.history_db, syncs=syncs)
+            else:
+                record_completed_usage(plan, output / "final.mp4", self.config.history_db)
             self.store.change(key, status="completed", output=output)
             self.log.info("job=%s 完了（Driveリモート同期は未確認）", key)
             # Only our job-owned temporary tree; never source media or checkpoints.
