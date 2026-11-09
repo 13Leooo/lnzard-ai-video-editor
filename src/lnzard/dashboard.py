@@ -102,7 +102,7 @@ def create_app(config, *, start_worker=True, mobile_options=None):
 
     @app.get("/api/jobs")
     def jobs():
-        return engine.store.list()
+        return [job for job in engine.store.list() if job['status'] != 'material']
 
     @app.get("/api/materials")
     def materials():

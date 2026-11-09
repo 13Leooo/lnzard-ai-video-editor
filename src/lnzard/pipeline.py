@@ -284,7 +284,7 @@ class Pipeline:
                     if path.is_symlink() or path.resolve().parent != self.config.vault.resolve() or digest(path) != row['sha256']:
                         raise ValueError('マルチカメラのローカル素材が変更されています')
                 sync_path = directory / 'sync.json'
-                if not sync_path.exists():
+                if not sync_path.exists() or (multicam.get('mobile_auto') and not job['settings'].get('multicam_approved')):
                     self.ensure_space(16 * 1024 ** 2)
                     sync = synchronize(files, multicam.get('offsets'), work_dir=temporary)
                     save_report(sync, sync_path)
@@ -298,6 +298,14 @@ class Pipeline:
                     raise ValueError('確認後に同期結果が変更されています。新しいグループで同期し直してください')
                 if not job['settings'].get('multicam_approved'):
                     self.store.change(key, status='awaiting_sync', stage='sync_review')
+                    if multicam.get('mobile_auto'):
+                        # Only freshly validated audio synchronization is eligible. Never
+                        # substitute a manual offset or relax the existing confidence checks.
+                        methods = [camera['method'] for camera in sync['cameras']]
+                        if len(rows) != 3 or methods != ['reference', 'audio_correlation', 'audio_correlation']:
+                            raise ValueError('3本の音声同期を自動確認できません。同時撮影の音声付き動画を選び直してください')
+                        self.store.approve_multicam(key, digest(sync_path))
+                        self.changed.set()
                     return
             if not plan_path.exists():
                 music = files[multicam['master']] if multicam and job['settings'].get('bgm') is None else self._music_source(job, directory)

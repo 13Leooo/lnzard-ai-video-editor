@@ -32,7 +32,7 @@ def test_launcher_routes_and_pwa_scope(studio):
     app,token,_=studio
     with TestClient(app,base_url=ORIGIN) as c:
         page=c.get('/mobile/');assert page.status_code==200
-        for name in ('AI VIDEO EDITOR','AI VIRAL ANALYZER','AI MULTICAM','MY PROJECTS'):
+        for name in ('編集する','TikTok動画を分析する','作った動画を見る','3本で作る'):
             assert name in page.text
         assert '実機未検証' in page.text and '参考動画送信は未対応' in page.text
         assert c.get('/mobile/viral').text==c.get('/viral').text

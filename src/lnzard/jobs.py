@@ -63,17 +63,18 @@ class JobStore:
             db.execute("UPDATE settings SET value=? WHERE id=1", (json.dumps(value, ensure_ascii=False),))
         return value
 
-    def enqueue(self, sha, source, local=None, *, automatic=True, parent=None, settings=None):
+    def enqueue(self, sha, source, local=None, *, automatic=True, parent=None, settings=None, dedupe_key=None, material_only=False):
         with self.db() as db:
             # Serialize the duplicate check and INSERT across watcher/API requests.
             db.execute("BEGIN IMMEDIATE")
-            if automatic:
-                existing = db.execute("SELECT id FROM jobs WHERE auto_key=?", (sha,)).fetchone()
+            identity = dedupe_key if dedupe_key is not None else sha if automatic else None
+            if identity is not None:
+                existing = db.execute("SELECT id FROM jobs WHERE auto_key=?", (identity,)).fetchone()
                 if existing:
                     return self.get(existing[0])
             key = uuid.uuid4().hex
             db.execute("INSERT INTO jobs(id,auto_key,sha256,source_path,local_path,parent_id,status,settings) VALUES (?,?,?,?,?,?,?,?)",
-                       (key, sha if automatic else None, sha, str(source), str(local) if local else None, parent, "waiting", json.dumps(settings if settings is not None else self.settings(), ensure_ascii=False)))
+                       (key, identity, sha, str(source), str(local) if local else None, parent, "material" if material_only else "waiting", json.dumps(settings if settings is not None else self.settings(), ensure_ascii=False)))
         return self.get(key)
 
     @staticmethod
@@ -136,7 +137,7 @@ class JobStore:
             return [dict(r) for r in db.execute("SELECT * FROM events WHERE job_id=? ORDER BY id", (key,))]
 
 
-    def multicam(self, source_ids, *, master=0, offsets=None, bgm=None, external_start=None):
+    def multicam(self, source_ids, *, master=0, offsets=None, bgm=None, external_start=None, request_key=None, mobile_auto=False):
         if not 3 <= len(source_ids) <= 16 or len(set(source_ids)) != len(source_ids):
             raise ValueError("異なる素材ジョブを3〜16本選択してください")
         rows = [self.get(key) for key in source_ids]
@@ -151,11 +152,11 @@ class JobStore:
         if bgm and (external_start is None or not math.isfinite(external_start) or external_start < 0):
             raise ValueError("外部マスター音源の開始秒を明示してください")
         settings = {**self.settings(), 'bgm': bgm,
-                    'multicam': {'source_ids': source_ids, 'master': master, 'offsets': offsets, 'external_start': external_start},
+                    'multicam': {'source_ids': source_ids, 'master': master, 'offsets': offsets, 'external_start': external_start, **({'mobile_auto': True} if mobile_auto else {})},
                     'multicam_approved': False}
         validate_settings({k: v for k, v in settings.items() if k not in ('multicam', 'multicam_approved')})
         first = rows[0]
-        job = self.enqueue(first['sha256'], first['source_path'], first['local_path'], automatic=False, parent=first['id'], settings=settings)
+        job = self.enqueue(first['sha256'], first['source_path'], first['local_path'], automatic=False, parent=first['id'], settings=settings, dedupe_key=request_key)
         return self.get(job['id'])
 
     def approve_multicam(self, key, sync_sha256=None):

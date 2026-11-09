@@ -1,29 +1,38 @@
 <!doctype html>
-<html lang="ja">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#101116"><link rel="manifest" href="/mobile/manifest.webmanifest">
-<link rel="icon" href="/mobile/icon-192.png"><link rel="stylesheet" href="/mobile/style.css">
-<title>L-Nzard Studio</title><script src="/mobile/app.js" defer></script>
-</head>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101116"><link rel="manifest" href="/mobile/manifest.webmanifest"><link rel="icon" href="/mobile/icon-192.png"><link rel="stylesheet" href="/mobile/style.css"><title>L-Nzard Studio</title><script type="module" src="/mobile/app.js"></script></head>
 <body><main>
-<header><a class="brand" href="#home" aria-label="L-Nzard Studio ホーム"><span class="mark">L</span><span><small>YOUR PRIVATE AI STUDIO</small><span class="studio-title">L-Nzard <span>Studio</span></span></span></a><p id="connection" role="status">Macへ接続中…</p></header>
-<section id="login"><small>PRIVATE CONNECTION</small><h1>スタジオに接続</h1><p>Macで設定した接続トークンを入力してください。</p><form id="login-form"><label for="token">接続トークン</label><input id="token" type="password" autocomplete="off" required minlength="32" maxlength="512"><button type="submit">接続する <span aria-hidden="true">↗</span></button></form></section>
+<header><a class="brand" href="#home"><span class="mark">L</span><span><small>L-Nzard Studio</small><strong>動画づくりを、かんたんに。</strong></span></a><p id="connection" role="status">接続を確認しています…</p></header>
+<section id="login"><h1>スタジオに接続</h1><p>Macで設定した接続トークンを入力してください。</p><form id="login-form"><label for="token">接続トークン</label><input id="token" type="password" autocomplete="off" required minlength="32" maxlength="512"><button type="submit">接続する</button></form></section>
 <div id="workspace" hidden>
-<nav class="studio-nav" aria-label="スタジオ内の移動"><a href="#home">ホーム</a><a href="#editor">動画編集</a><a href="#projects">プロジェクト</a><button class="quiet" id="logout">ログアウト</button></nav>
-<div data-view="home" id="home-view">
-<div class="hero"><small>ONE STUDIO. EVERY ANGLE.</small><h1>次のアイデアを、<br><span>ここから。</span></h1><p>編集、参考動画の解析、複数カメラ。<br>Galaxyから選んで、Macでつくる。</p><span class="private-badge">PRIVATE WORKSPACE</span></div>
-<nav class="launcher-grid" aria-label="AIツール">
-<a class="tool-card featured" href="#editor"><span class="tool-top"><span class="tool-icon" aria-hidden="true">↗</span><span class="tool-state">動画編集</span></span><small>01 / CREATE</small><h2>AI VIDEO EDITOR</h2><p>素材をアップロード。自動編集から縦MP4のダウンロードまで。</p><span class="tool-action">新しい動画をつくる <span aria-hidden="true">→</span></span></a>
-<a class="tool-card" href="/mobile/viral"><span class="tool-top"><span class="tool-icon" aria-hidden="true">⌁</span><span class="tool-state">Macの参考素材が必要</span></span><small>02 / DISCOVER</small><h2>AI VIRAL ANALYZER</h2><p>参考動画を解析・比較して、編集スタイルを保存。</p><span class="tool-action">解析スタジオを開く <span aria-hidden="true">→</span></span></a>
-<a class="tool-card" href="/mobile/multicam#multicam-panel"><span class="tool-top"><span class="tool-icon" aria-hidden="true">▣</span><span class="tool-state beta">BETA · 実機未検証</span></span><small>03 / SWITCH</small><h2>AI MULTICAM</h2><p>取り込み済みの3〜16素材で同期を確認し、複数の視点を編集。</p><span class="tool-action">既存の編集画面を開く <span aria-hidden="true">→</span></span></a>
-<a class="tool-card" href="#projects"><span class="tool-top"><span class="tool-icon" aria-hidden="true">▤</span><span class="tool-state" id="project-count">一覧を確認</span></span><small>04 / YOUR WORK</small><h2>MY PROJECTS</h2><p>編集ジョブ、処理状態、完成した動画をひとつの場所に。</p><span class="tool-action">プロジェクトを見る <span aria-hidden="true">→</span></span></a>
-</nav>
-<p class="capability-note">参考動画はMacの専用フォルダに配置してください。スマホからの参考動画送信は未対応です。Mac M1・Galaxy Z Fold7・実Tailscale接続での動作は未検証です。</p>
-</div>
-<section data-view="editor" id="editor-view" hidden><div class="section-title"><div><small>AI VIDEO EDITOR</small><h1>新しいAI編集</h1></div><span class="badge">CREATE</span></div><p>動画を送信して、Macで編集を開始。</p><label class="file-picker" for="file"><span aria-hidden="true">＋</span> MP4 / MOV を選択<input id="file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"></label><p id="selected">動画はまだ選択されていません</p><p id="limit"></p><button id="upload" disabled>素材をアップロード</button><progress id="progress" max="100" value="0" hidden aria-label="アップロード進捗"></progress><button id="start" hidden>この素材でAI編集を開始</button><p class="note">Macの現在の編集設定を使用します。送信後、開始ボタンで登録してください。</p></section>
-<section data-view="projects" id="projects-view" hidden><div class="section-title"><div><small>MY PROJECTS</small><h1>編集ジョブ・完成動画</h1></div><button class="quiet" id="refresh">更新</button></div><p class="note">同期確認待ちのジョブはAI MULTICAMの詳細画面から確認・開始できます。</p><div id="jobs"></div></section>
-<footer><span>MAC ENGINE · PRIVATE STUDIO</span><a href="#home">ホームへ戻る ↑</a></footer>
-</div>
-<p id="message" role="alert" aria-live="polite"></p><p class="privacy">プライベート接続専用 · 動画はMacで処理されます</p>
+<nav class="studio-nav" aria-label="画面の切り替え"><a href="#home">ホーム</a><a href="#editor">編集する</a><a href="#projects">作った動画</a><button class="quiet" id="logout">ログアウト</button></nav>
+<div data-view="home"><div class="hero"><h1>今日は何を作りますか？</h1><p>動画を選んで、編集して、できあがり。<br>処理はMacにまかせられます。</p></div>
+<nav class="home-grid" aria-label="できること">
+<a class="choice featured" href="#editor"><span aria-hidden="true">✂</span><h2>編集する</h2><p>動画を1本選んで、おまかせ編集。</p><strong>はじめる →</strong></a>
+<a class="choice" href="#analyze"><span aria-hidden="true">⌕</span><h2>TikTok動画を分析する</h2><p>お手本の動画から、編集のヒントを。</p><strong>参考動画の解析へ →</strong></a>
+<a class="choice" href="#projects"><span aria-hidden="true">▷</span><h2>作った動画を見る</h2><p>できあがりを再生・確認。スマホに保存。</p><strong id="project-count">一覧を見る →</strong></a>
+</nav></div>
+<section data-view="editor" hidden><h1>どうやって作りますか？</h1><p>使いたい方法を選んでください。</p>
+<div class="mode-grid" role="group" aria-label="編集方法">
+<button class="mode" data-mode="one" aria-pressed="true">1本で作る<small>動画を1本選んで編集</small></button>
+<button class="mode" data-mode="three" aria-pressed="false" aria-describedby="three-note">3本で作る<small>同時撮影の3カメラを自動編集</small></button>
+<button class="mode" data-mode="reuse" aria-pressed="false">前に送った動画を使う<small>完成した編集の元動画を再利用</small></button>
+<button class="mode" data-mode="usual" aria-pressed="false">いつもの編集で作る<small>Macに保存済みの設定を使う</small></button>
+</div><p id="three-note" class="note">3本は同じ場面を同時撮影した、音声付きの動画を選んでください。別撮り3本は未対応です。</p>
+<div id="upload-panel"><h2 id="mode-title">動画を1本選ぶ</h2><p id="mode-note">現在Macに保存されている設定で編集します。</p>
+<label class="file-picker" for="file"><span aria-hidden="true">＋</span> 動画を選ぶ<input id="file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"></label>
+<p id="selected">動画はまだ選択されていません</p><p id="limit"></p><button id="upload" disabled>この動画を送る</button><progress id="progress" max="100" value="0" hidden aria-label="動画の送信状況"></progress><button id="start" hidden>この動画で編集をはじめる</button>
+<p class="note">送るだけでは編集は始まりません。送信後に「編集をはじめる」を押してください。編集設定は変更しません。</p></div>
+<div id="multicam-panel" hidden><h2>動画を3本選ぶ</h2><span class="badge">実機未検証</span><p>3台で同じ場面・同じ音を撮った素材専用です。CAM 1の音声を使い、ビートに合わせて映像を切り替えます。別撮り・無音・音の一致が弱い場合は停止します。</p>
+<label class="file-picker" for="cam1">CAM 1：正面<input id="cam1" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"></label>
+<label class="file-picker" for="cam2">CAM 2：手元<input id="cam2" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"></label>
+<label class="file-picker" for="cam3">CAM 3：斜め横<input id="cam3" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"></label>
+<label class="simultaneous"><input id="simultaneous" type="checkbox">同じ場面を同時撮影した3本であることを確認しました</label>
+<p id="multicam-status" role="status">3本を選んで確認すると開始できます。</p><progress id="multicam-progress" max="100" value="0" hidden aria-label="3本の送信状況"></progress>
+<button id="multicam-start" disabled>AIで動画を作る</button><p class="note">Macの現在の編集尺で縦9:16 MP4とPremiere Pro用XMLを作ります。同期の信頼度や録音時計のずれを検証し、不確かな同期を採用しません。同期は推定であり、実機での確認が必要です。</p></div>
+<div id="reuse-panel" hidden><h2>使いたい元動画を選ぶ</h2><p>1本編集が完成した元動画を、現在のMac設定でもう一度編集します。3本編集は3本を選び直してください。</p><div id="reuse-jobs"></div><p class="note">Macに元素材が残っている場合だけ再編集できます。元動画や前の完成動画は削除しません。</p></div>
+</section>
+<section data-view="analyze" hidden><span class="coming">URLからの取得は準備中</span><h1>TikTok動画を分析する</h1><p>Macに保存済みの参考動画を、既存の解析画面で分析・比較できます。参考動画送信は未対応です。Macの専用フォルダに配置してください。</p><p>TikTokのURLを貼って取得する機能も未対応です。この画面から外部サイトへのアクセスや動画の自動取得は行いません。</p><a class="download" href="/mobile/viral">保存済みの参考動画を分析する</a><a class="download" href="#editor">動画編集へ戻る</a></section>
+<section data-view="projects" hidden><div class="section-title"><h1>作った動画を見る</h1><button class="quiet" id="refresh">一覧を更新</button></div><p>編集の進み具合と、できあがった動画を確認できます。</p><div id="jobs"></div></section>
+<footer><a href="#home">ホームに戻る</a><span>動画の処理はMacで行います</span></footer>
+</div><p id="message" role="alert" aria-live="polite"></p><p class="privacy">プライベート接続専用 · 自動ダウンロードはしません</p>
 </main></body></html>
