@@ -392,3 +392,5 @@ Macのブラウザで`http://127.0.0.1:8765`を開きます。外部公開はし
 **OUTPUTへのローカルコピー完了とDriveのクラウド同期完了は別です。** Phase 6のSMART REUSEはMP4・XML・OUTPUTの検証後に確定します。XML失敗や転送失敗を完全成功とは扱いません。
 
 MacBook M1・実Google Drive・launchd・Premiere実機は未検証です。非標準FPS/VFRには互換メディア準備を追加しましたが、回転情報・色管理などの未検証条件は残り、あらゆるスマホ動画の自動処理を保証するものではありません。
+
+スマホ向けの日本語かんたんUIと、既存PRの関係・将来のUI/API/処理分離は[設計メモ](docs/mobile-simple-ui.md)を参照してください。mainで利用できない3本編集・TikTok解析は準備中です。
