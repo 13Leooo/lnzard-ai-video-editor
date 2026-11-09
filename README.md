@@ -1,5 +1,7 @@
 # L-Nzard AI VIDEO EDITOR
 
+V1.0の機能包含確認・CIの確認状況・元データを保護するMac M1起動／最小テストは [Mac実機準備](docs/mac-v1-smoke.md) を参照してください。
+
 スマホから10本以上を逐次生成する手順・部分失敗の扱いは [まとめて動画を作る](docs/batch-generation.md) を参照してください。
 
 保存素材の選択と、同じ実時間帯の別アングルも避けるスマホ向けSMART REUSEは [操作・履歴・制約](docs/smart-reuse.md) を参照してください。
