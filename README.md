@@ -1,5 +1,7 @@
 # L-Nzard AI VIDEO EDITOR
 
+日本語UIからの3本編集は [操作・制約・Mac確認手順](docs/mobile-three-camera.md) を参照してください。
+
 ## Mobile PWA — Phase 1
 
 `/mobile/` は統合ホームになりました。AI VIDEO EDITOR・AI VIRAL ANALYZER・AI MULTICAM・MY PROJECTSへの入口、利用条件、画面例は[統合ランチャー](docs/studio-launcher.md)を参照してください。
