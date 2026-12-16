@@ -1,5 +1,32 @@
 # L-Nzard AI VIDEO EDITOR
 
+## 概要
+
+DJ活動で撮影した動画を、SNS投稿用の縦動画へ自動編集するために開発しているPythonアプリケーションです。動画編集に時間がかかり、音楽制作や練習の時間が減ってしまうという自身の課題を解決するために作り始めました。
+
+素材の取り込みから、音楽解析、編集計画の作成、縦動画の書き出し、Premiere Pro用XMLの出力、素材使用履歴の管理までを一つの流れとして扱います。スマートフォンから操作できる管理画面（PWA）も備えています。
+
+### できること
+
+- Google Driveの同期フォルダを監視し、動画素材を安全にローカルへ取り込む
+- librosaで楽曲を解析し、編集の基準になる情報を作る
+- OpenCV / PySceneDetectで映像を解析し、縦動画の編集計画を作成する
+- FFmpegで縦動画を書き出し、同じ編集計画からPremiere Pro用FCP7 XMLも出力する
+- SQLiteで素材の使用履歴を管理し、同じ区間の再利用を避ける
+- FastAPIによる管理UI／モバイルPWAから、アップロード、進捗確認、完成動画の再生・ダウンロードを行う
+
+### 使用技術
+
+Python / FastAPI / librosa / OpenCV / PySceneDetect / FFmpeg / SQLite / watchdog / PWA（HTML・CSS・JavaScript）
+
+### 工夫した点
+
+- 原本を変更・削除せず、ハッシュ確認後に取り込むことで素材を壊さない設計
+- 編集計画と書き出しを分離し、同じ計画からMP4とXMLを再現できるようにした
+- 完成時だけ使用履歴を確定し、失敗した処理で履歴が汚れないようにした
+- pytestによるテストとGitHub ActionsのCIで、変更時の回帰を検出できるようにした
+
+
 ## Mobile PWA — Phase 1
 
 Galaxyから操作する `/mobile` 画面を追加しました。認証付き素材アップロード・AI編集登録・進捗確認・完成動画の再生／ダウンロードに対応します。既定のlocalhost起動を維持し、遠隔利用は明示的な認証とTailscale内HTTPS設定が必要です。[セットアップ・安全な接続・制約](docs/mobile-pwa.md)を参照してください。実Mac M1・Galaxy・Tailscale接続は未検証です。
